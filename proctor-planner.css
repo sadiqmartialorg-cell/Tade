@@ -70,6 +70,8 @@
 .pp-detail-panel { min-width:0; overflow-wrap:anywhere; }
 .pp-allocation-form { align-items:end; }
 .pp-allocation-form .field { flex:1 1 100px; min-width:0; margin:0; }
+.pp-vendor-request { margin:10px 0; }
+.pp-vendor-request button[aria-pressed="true"] { background:#e6f0ff; color:var(--blue); box-shadow:inset 0 0 0 1px #6395d8; }
 .pp-stage-table th, .pp-stage-table td { vertical-align:middle; }
 .pp-stage-table td small { display:block; color:var(--muted); margin-top:4px; overflow-wrap:anywhere; }
 .pp-stage-table .pp-actions { margin:3px 0; min-width:124px; }

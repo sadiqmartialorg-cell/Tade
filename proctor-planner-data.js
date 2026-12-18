@@ -157,7 +157,8 @@ export function byRequirement(assignments){
 export function mailShareProgress(requirement,shares){
   const sent=shares.filter(row=>row.shared_at).length;
   return {
-    allocated:shares.reduce((sum,row)=>sum+row.seats,0),
+    allocated:shares.filter(row=>row.request_mode!=='full').reduce((sum,row)=>sum+row.seats,0),
+    fullRequests:shares.filter(row=>row.request_mode==='full').length,
     sent,
     status:shares.length?(sent===shares.length?'shared':sent?'partial':'pending'):
       (['shared','received','partially_received'].includes(requirement.vendor_share_status)?'shared':'pending'),

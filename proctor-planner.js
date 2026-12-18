@@ -1,6 +1,6 @@
 import {statuses,minute,dayOf,addDays,dayStart,istInput,parseIST,hhmm,dateLabel,slotLabel,
   textEscape as esc,result,pages,byRequirement,conflictIDs,readPlannerCsv,readRequirementCsv,requirementColumns,proctorColumns,
-  directoryKey,emailValid,vendorEmail,vendorMailto,mailShareProgress,loginStatus,loginMetrics} from './proctor-planner-data.js?v=planner-scheduling-search';
+  directoryKey,emailValid,vendorEmail,vendorMailto,mailShareProgress,loginStatus,loginMetrics} from './proctor-planner-data.js?v=planner-vendor-coverage';
 
 const input=(label,name,value='',attrs='')=>`<label class="field">${label}<input name="${name}" value="${esc(value)}" ${attrs}></label>`;
 const select=(label,name,options,value='',attrs='')=>`<label class="field">${label}<select name="${name}" ${attrs}>${options.map(([key,text])=>`<option value="${esc(key)}"${String(value)===String(key)?' selected':''}>${esc(text)}</option>`).join('')}</select></label>`;
@@ -25,6 +25,7 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
   const firstDay=dayOf();
   let workDay=firstDay,tab='work',data=emptySchedule(),customers=[],proctors=[],directory=[],vendors=[];
   let detailId='',allocations=[],drafts=[],busy=new Map(),canManageVendors=false,drill='';
+  let vendorMode='';
   let returnTab='work',queueFilters={},queuePage=0,loginFilters=null,loginMode='all',loginPage=0;
   const loginPending=new Set();
   const assigningSlots=new Set();
@@ -43,6 +44,10 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
   const slotById=id=>data.requirements.find(row=>row.id===id);
   const mailFor=row=>mailShareProgress(row,data.mail.get(row.id)||[]);
   const mailBadge=status=>`<span class="pp-chip ${status==='shared'?'pp-full':'pp-short'}">${mailLabels[status]}</span>`;
+  const requestSummary=mail=>[
+    mail.allocated?`${mail.allocated} split seat${mail.allocated===1?'':'s'}`:'',
+    mail.fullRequests?`${mail.fullRequests} full request${mail.fullRequests===1?'':'s'}`:'',
+  ].filter(Boolean).join(' · ')||'No vendor requests';
   const overlapsText=(person,slot)=>`⚠ ${proctor(person)?.name||'Proctor'} is already assigned to ${slot.customer||customerName(slot)} ${slotLabel(slot)} IST`;
   const customerOptions=(all=false,placeholder=all?'All customers':'Choose a customer')=>[['',placeholder],...directory.map(row=>[row.id,row.name]),
     ...(all?customers.filter(row=>!directory.some(c=>c.planner_id===row.id)).map(row=>[row.id,row.name]):[])];
@@ -91,7 +96,7 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
     const batches=chunks(requirements.map(row=>row.id),100);
     const [assignments,shares]=await Promise.all([
       Promise.all(batches.map(ids=>pages(()=>table('assignments').select('*').in('requirement_id',ids).order('slot_start').order('id')))),
-      withMail?Promise.all(batches.map(ids=>pages(()=>table('vendor_allocations').select('id,requirement_id,seats,shared_at').in('requirement_id',ids).order('id')))):[],
+      withMail?Promise.all(batches.map(ids=>pages(()=>table('vendor_allocations').select('id,requirement_id,seats,shared_at,request_mode').in('requirement_id',ids).order('id')))):[],
     ]);
     return {requirements,assignments:assignments.flat(),mail:byRequirement(shares.flat())};
   }
@@ -144,6 +149,7 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
     clearTimeout(refreshTimer);tablesChanged.clear();catalogReady=false;loadNumber++;alertRows=[];alertDay='';
     data=emptySchedule();customers=[];proctors=[];
     detailId='';allocations=[];drafts=[];directory=[];vendors=[];busy.clear();canManageVendors=false;
+    vendorMode='';
     queueFilters={};queuePage=0;loginFilters=null;loginMode='all';loginPage=0;loginPending.clear();
     picker={slot:'',query:'',selected:new Set()};
     assigningSlots.clear();
@@ -309,14 +315,14 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
     queuePage=Math.min(queuePage,Math.max(0,Math.ceil(queue.length/20)-1));
     target.innerHTML=queue.length?`<div class="scroll"><table class="activity pp-stage-table">
       <thead><tr><th>Customer</th><th>Slot (IST)</th><th>Required seats</th>
-      <th>${vendorView?'Vendor seats allocated':'Assigned proctors'}</th><th>${vendorView?'Mail status':'Scheduling status'}</th><th>Action</th></tr></thead>
+      <th>${vendorView?'Vendor requests':'Assigned proctors'}</th><th>${vendorView?'Mail status':'Scheduling status'}</th><th>Action</th></tr></thead>
       <tbody>${queue.slice(queuePage*20,queuePage*20+20).map(row=>{
         const mail=mailFor(row);
         const people=assigned.get(row.id)||[];
         const count=people.length;
         const gap=row.proctors_required-count;
         return `<tr><td>${esc(customerName(row))}</td><td>${esc(dateLabel(row.slot_start)+' · '+slotLabel(row))}</td>
-          <td>${row.proctors_required}</td><td>${vendorView?mail.allocated:renderAssignedNames(people)}</td>
+          <td>${row.proctors_required}</td><td>${vendorView?requestSummary(mail):renderAssignedNames(people)}</td>
           <td>${vendorView?mailBadge(mail.status):`<span class="pp-chip ${gap>0?'pp-short':'pp-full'}">${gap>0?(count?`${gap} open`:'Unassigned'):gap===0?'Fully scheduled':`${-gap} over`}</span>`}</td>
           <td>${button(vendorView?'Manage sharing':'View / assign',vendorView?'open-vendors':'open-scheduling',row.id)}</td></tr>`;
       }).join('')}</tbody></table></div>${pageControls(queuePage,queue.length)}`:
@@ -556,41 +562,61 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
     openDialog((row.id?'Edit ':'Add ')+type,`<form data-pp-form="save-${type}" data-id="${esc(row.id)}">${fields}
       <label class="pp-login"><input name="active" type="checkbox" ${row.active!==false?'checked':''}> Active</label><div class="form-actions"><button>Save</button></div></form>`);
   }
-  const allocationStatus=row=>!row.shared_at?'pending':row.received===row.seats?'received':row.received?'partially_received':'shared';
   const emailFor=(slot,vendor,seats,customerLabel=customerName(slot))=>vendorEmail({slot,vendor,seats,customer:customerLabel});
+  function renderVendorRequestForm(row,available,remaining){
+    const mode=vendorMode||allocations.at(-1)?.request_mode||'split';
+    return `<div class="pp-vendor-request"><div class="pp-actions" role="group" aria-label="Vendor request method">
+      <button type="button" class="secondary" data-pp-action="vendor-mode" data-id="split" aria-pressed="${mode==='split'}">Split seats</button>
+      <button type="button" class="secondary" data-pp-action="vendor-mode" data-id="full" aria-pressed="${mode==='full'}">Full total per vendor</button></div>
+      ${mode==='full'?`<form data-pp-form="allocate-full-vendors" data-id="${row.id}">
+      <p class="hint">Each selected vendor will be asked for all ${row.proctors_required} required proctors.</p>
+      <div class="pp-pick-list" role="group" aria-label="Vendors">${available.map(v=>`<label class="pp-login">
+      <input type="checkbox" name="vendor" value="${v.id}"> ${esc(v.name)}</label>`).join('')}</div>
+      <button>Add vendor requests</button></form>`:remaining>0?`<form class="pp-actions pp-allocation-form" data-pp-form="allocate-vendor" data-id="${row.id}">
+      ${select('Vendor','vendor_id',[['','Choose a vendor'],...available.map(v=>[v.id,v.name])],'','required')}
+      ${input('Seats','count',1,`type="number" min="1" max="${remaining}" required`)}<button>Add vendor allocation</button></form>
+      <p class="hint">${remaining} seats remain available to split.</p>`:loadingState('All required seats are allocated in the split.')}</div>`;
+  }
   function renderVendorAllocations(row){
     const mail=mailShareProgress(row,allocations),remaining=row.proctors_required-mail.allocated;
-    const options=[['','Choose a vendor'],...vendors.filter(v=>v.active&&!allocations.some(a=>a.vendor_id===v.id)).map(v=>[v.id,v.name])];
+    const available=vendors.filter(v=>v.active&&!allocations.some(a=>a.vendor_id===v.id));
     return `<section class="panel pp-detail-panel"><div class="section-heading"><div><h2>Vendor breakdown</h2>
-      <p class="hint">${mail.allocated} of ${row.proctors_required} required seats allocated · ${remaining} available to allocate</p></div>${mailBadge(mail.status)}</div>
-      ${remaining>0&&options.length>1?`<form class="pp-actions pp-allocation-form" data-pp-form="allocate-vendor" data-id="${row.id}">
-      ${select('Vendor','vendor_id',options,'','required')}${input('Seats','count',1,`type="number" min="1" max="${remaining}" required`)}
-      <button>Add vendor allocation</button></form>`:''}
+      <p class="hint">${row.proctors_required} required · ${requestSummary(mail)}</p></div>${mailBadge(mail.status)}</div>
+      ${available.length?renderVendorRequestForm(row,available,remaining):''}
       ${allocations.length?`<div class="scroll"><table class="activity pp-stage-table"><thead><tr>
       <th>Vendor</th><th>Seats</th><th>Mail status</th><th>Email</th></tr></thead><tbody>
       ${allocations.map(a=>{
         const partner=vendorById(a.vendor_id);
+        const full=a.request_mode==='full';
         return `<tr><td><strong>${esc(partner?.name||'Vendor')}</strong><small>${esc(partner?.emails.join(', '))}</small></td>
-        <td>${a.shared_at||!partner?.active?a.seats:`<form class="pp-actions pp-allocation-form" data-pp-form="edit-allocation" data-id="${a.id}">
+        <td>${a.shared_at||!partner?.active||full?a.seats:`<form class="pp-actions pp-allocation-form" data-pp-form="edit-allocation" data-id="${a.id}">
         ${input('Seats','count',a.seats,`type="number" min="1" max="${remaining+a.seats}" required`)}
-        <button class="secondary">Save</button></form>`}</td>
+        <button class="secondary">Save</button></form>`}<small>${full?'Full total':'Split'}</small></td>
         <td>${mailBadge(a.shared_at?'shared':'pending')}${a.shared_at?`<small>${esc(a.shared_by_name||'')} · ${esc(dateLabel(a.shared_at)+' '+hhmm(a.shared_at))} IST</small>`:''}</td>
         <td><div class="pp-actions">${partner?.active?button('Open email draft','vendor-draft',a.id,''):''}
         ${partner?button('Copy email','vendor-copy',a.id):''}${!a.shared_at?button('Remove','remove-allocation',a.id):''}</div></td></tr>`;
-      }).join('')}</tbody></table></div>`:loadingState(vendors.some(v=>v.active)?'No vendors allocated yet.':'Add an active vendor in Settings to start allocating seats.')}
+      }).join('')}</tbody></table></div>`:loadingState(vendors.some(v=>v.active)?'No vendors added to this slot yet.':'Add an active vendor in Settings to start allocating seats.')}
       ${drafts.length?`<details class="pp-bulk"><summary>Email draft history</summary><ul>${drafts.map(d=>`<li>${esc(d.actor_name)} · ${esc(dateLabel(d.opened_at)+' '+hhmm(d.opened_at))} IST · ${d.seats} seats · ${esc(d.recipients.join(', '))}</li>`).join('')}</ul></details>`:''}
       <p class="hint">Opening a draft records who shared it and when. Send the message from your email app.</p></section>`;
   }
-  function renderVendorReplies(){
-    const replies=allocations.filter(row=>row.shared_at);
-    if(!replies.length)return '';
-    return `<section class="panel pp-detail-panel"><h2>Vendor replies</h2><div class="scroll"><table class="activity pp-stage-table"><thead><tr>
-      <th>Vendor</th><th>Requested</th><th>Reply status</th><th>Received seats</th></tr></thead><tbody>
-      ${replies.map(a=>`<tr><td>${esc(vendorById(a.vendor_id)?.name||'Vendor')}</td><td>${a.seats}</td>
-        <td>${esc(a.received===0?'Awaiting reply':statuses[allocationStatus(a)])}</td>
-        <td><form class="pp-actions pp-allocation-form" data-pp-form="receive-vendor" data-id="${a.id}">
-        ${input('Seats received','count',a.received,`type="number" min="0" max="${a.seats}" required`)}
-        <button class="secondary">Record reply</button></form></td></tr>`).join('')}</tbody></table></div></section>`;
+  function renderVendorCoverage(assignments){
+    const assigned=new Map();
+    for(const assignment of assignments){
+      const id=proctor(assignment.proctor_id)?.vendor_id;
+      if(id)assigned.set(id,(assigned.get(id)||0)+1);
+    }
+    const requests=new Map(allocations.map(a=>[a.vendor_id,a]));
+    const vendorIds=[...new Set([...requests.keys(),...assigned.keys()])];
+    if(!vendorIds.length)return '';
+    return `<section class="panel pp-detail-panel"><h2>Vendor coverage</h2><div class="scroll"><table class="activity pp-stage-table"><thead><tr>
+      <th>Vendor</th><th>Requested</th><th>Assigned</th><th>Coverage</th></tr></thead><tbody>
+      ${vendorIds.map(id=>{
+        const request=requests.get(id),count=assigned.get(id)||0;
+        const status=!count?'No proctors assigned':!request?'Assigned':
+          count>request.seats?'Above request':count===request.seats?'Covered':'Partially covered';
+        return `<tr><td>${esc(vendorById(id)?.name||'Vendor')}</td>
+        <td>${request?.seats??'—'}</td><td>${count}</td><td>${status}</td></tr>`;
+      }).join('')}</tbody></table></div></section>`;
   }
   function renderScheduling(row,assignments){
     const {gap,filled,vendor}=staffing(row,assignments);
@@ -605,21 +631,21 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
       <label class="field">Proctors CSV<input type="file" name="file" accept=".csv,text/csv" required></label>
       <p class="hint">Use an existing email or provide the name and type for new proctors. Vendor proctors need a vendor from Settings.</p>
       <div class="pp-actions"><button>Preview CSV</button>${button('Download template','proctors-template')}</div>
-      </form><div id="ppProctorPreview"></div></details></section>${renderVendorReplies()}`;
+      </form><div id="ppProctorPreview"></div></details></section>${renderVendorCoverage(assignments)}`;
   }
   function renderProgress(row,assignments){
     const mail=mailShareProgress(row,allocations),logged=assignments.filter(a=>a.logged_in).length;
-    const received=allocations.reduce((total,a)=>total+a.received,0);
+    const vendorAssigned=staffing(row,assignments).vendor;
     const created=row.created_at?dateLabel(row.created_at)+' · '+hhmm(row.created_at)+' IST':'';
     return `<div class="pp-progress">
       <section class="panel pp-detail-panel"><h3>Requirement</h3><strong>${row.proctors_required} proctors required</strong>
       ${created?`<p class="hint">Added ${esc(created)}</p>`:''}
       <div class="pp-actions">${button('Edit slot','edit-requirement',row.id)}${button('Delete slot','delete-requirement',row.id,'danger')}</div></section>
       <section class="panel pp-detail-panel"><h3>Vendor sharing</h3>${mailBadge(mail.status)}
-      <p>${mail.allocated} seats allocated · ${mail.sent}/${allocations.length} vendor emails shared</p>
+      <p>${requestSummary(mail)} · ${mail.sent}/${allocations.length} vendor emails shared</p>
       ${button('Manage sharing','open-vendors',row.id)}</section>
       <section class="panel pp-detail-panel"><h3>Scheduling</h3><strong>${assignments.length}/${row.proctors_required} assigned</strong>
-      ${received?`<p>${received} seats confirmed by vendors</p>`:''}${button('Manage assignments','open-scheduling',row.id)}</section>
+      ${vendorAssigned?`<p>${vendorAssigned} vendor proctors assigned</p>`:''}${button('Manage assignments','open-scheduling',row.id)}</section>
       <section class="panel pp-detail-panel"><h3>Login check</h3><strong>${logged}/${assignments.length} logged in</strong>
       <p>${Date.parse(row.slot_start)>Date.now()?'Slot is upcoming':`${assignments.length-logged} awaiting login confirmation`}</p>
       ${button('Check this slot','login-slot',row.id)}</section></div>`;
@@ -730,6 +756,7 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
     returnTab=tab;
     tab=stage;
     detailId=id;
+    vendorMode='';
     focusAssignment=assignmentId;
     updateTabButtons();
     root.innerHTML=loadingState('Loading slot…');
@@ -875,9 +902,20 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
   async function assignEmails(rows){
     if(!rows.length)throw Error('Select at least one proctor.');
     if(new Set(rows.map(row=>row.email)).size!==rows.length)throw Error('Each proctor email must appear only once.');
-    await rpc('assign_email_rows',{p_requirement:detailId,p_rows:rows});
+    const slot=detailId;
+    let approved=0;
+    while(true){
+      const response=await rpc('add_proctors',{p_requirement:slot,p_rows:rows,p_approved_extra:approved});
+      if(response.saved)break;
+      if(detailId!==slot)return false;
+      if(!Number.isInteger(response.extra)||response.extra<=approved)throw Error('Refresh the slot and try again.');
+      const seats=response.extra===1?'extra seat':'extra seats';
+      if(!confirm(`This adds ${response.extra} ${seats} beyond the slot requirement. Increase the requirement from ${response.required} to ${response.new_total} and assign the selected proctors?`))return false;
+      approved=response.extra;
+    }
     await catalog();
-    toast(rows.length===1?'Proctor assigned.':rows.length+' proctors assigned.');
+    toast(approved?'Requirement increased and proctors assigned.':rows.length===1?'Proctor assigned.':rows.length+' proctors assigned.');
+    return true;
   }
   function vendorAction(vendor,action,count){
     return rpc('change_vendor_allocation',{p_requirement:detailId,p_vendor:vendor,p_action:action,p_count:count??null});
@@ -897,6 +935,7 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
         case 'close-drill':drill='';loadDashboard();return;
         case 'open-slot':await openSlot('work',id);return;
         case 'open-vendors':await openSlot('vendor',id);return;
+        case 'vendor-mode':vendorMode=id;renderDetail();return;
         case 'open-scheduling':await openSlot('scheduling',id);return;
         case 'open-assignment':{
           const assignment=data.assignments.find(a=>a.id===id);
@@ -986,7 +1025,7 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
         }
         case 'proctors-save':
           if(!proctorPreview.length)return;
-          await assignEmails(proctorPreview);
+          if(!await assignEmails(proctorPreview))return;
           proctorPreview=[];
           break;
         case 'history-page':historyPage+=Number(id);renderHistory();return;
@@ -1076,19 +1115,24 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
           if(assigningSlots.has(id))return;
           assigningSlots.add(id);
           try{
-            await assignEmails(new FormData(form).getAll('email').map(email=>({email})));
+            if(!await assignEmails(new FormData(form).getAll('email').map(email=>({email}))))return;
             if(picker.slot===id)picker.selected.clear();
           }finally{assigningSlots.delete(id);}
           break;
         }
         case 'assign-email':
-          await assignEmails([parseProctor(v.email,v.name,v.type,v.vendor_id)]);
+          if(!await assignEmails([parseProctor(v.email,v.name,v.type,v.vendor_id)]))return;
           dialog.close();break;
         case 'allocate-vendor':await vendorAction(v.vendor_id,'allocate',Number(v.count));break;
-        case 'edit-allocation':
-        case 'receive-vendor':{
+        case 'allocate-full-vendors':{
+          const selected=new FormData(form).getAll('vendor');
+          if(!selected.length)throw Error('Select at least one vendor.');
+          await rpc('allocate_full_vendors',{p_requirement:id,p_vendors:selected});
+          break;
+        }
+        case 'edit-allocation':{
           const allocation=allocations.find(a=>a.id===id);
-          if(allocation)await vendorAction(allocation.vendor_id,action==='edit-allocation'?'allocate':'receive',Number(v.count));
+          if(allocation)await vendorAction(allocation.vendor_id,'allocate',Number(v.count));
           break;
         }
         case 'edit-assignment':{
