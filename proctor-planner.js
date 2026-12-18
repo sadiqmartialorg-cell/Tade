@@ -1,6 +1,6 @@
 import {statuses,minute,dayOf,addDays,dayStart,istInput,parseIST,hhmm,dateLabel,slotLabel,
   textEscape as esc,result,pages,byRequirement,conflictIDs,readPlannerCsv,readRequirementCsv,requirementColumns,proctorColumns,
-  directoryKey,emailValid,vendorEmail,vendorMailto,mailShareProgress,loginStatus,loginMetrics} from './proctor-planner-data.js?v=planner-stages';
+  directoryKey,emailValid,vendorEmail,vendorMailto,mailShareProgress,loginStatus,loginMetrics} from './proctor-planner-data.js?v=planner-scheduling-search';
 
 const input=(label,name,value='',attrs='')=>`<label class="field">${label}<input name="${name}" value="${esc(value)}" ${attrs}></label>`;
 const select=(label,name,options,value='',attrs='')=>`<label class="field">${label}<select name="${name}" ${attrs}>${options.map(([key,text])=>`<option value="${esc(key)}"${String(value)===String(key)?' selected':''}>${esc(text)}</option>`).join('')}</select></label>`;
@@ -27,6 +27,8 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
   let detailId='',allocations=[],drafts=[],busy=new Map(),canManageVendors=false,drill='';
   let returnTab='work',queueFilters={},queuePage=0,loginFilters=null,loginMode='all',loginPage=0;
   const loginPending=new Set();
+  const assigningSlots=new Set();
+  let picker={slot:'',query:'',selected:new Set()};
   let settings={login_alert_minutes:10,short_warning_minutes:180},catalogReady=false,channel=null,refreshTimer,clockTimer;
   let loadNumber=0,navigationNumber=0,authGeneration=0,alertDay='',alertRows=[],historyType='requirements',historyPage=0,historyFilters={};
   let dashboardFilters={from:firstDay,to:addDays(firstDay,1),customer:''};
@@ -143,6 +145,8 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
     data=emptySchedule();customers=[];proctors=[];
     detailId='';allocations=[];drafts=[];directory=[];vendors=[];busy.clear();canManageVendors=false;
     queueFilters={};queuePage=0;loginFilters=null;loginMode='all';loginPage=0;loginPending.clear();
+    picker={slot:'',query:'',selected:new Set()};
+    assigningSlots.clear();
     bulkRows=[];proctorPreview=[];importPreview=null;
     if(dialog.open)dialog.close();
     root.replaceChildren();
@@ -207,11 +211,40 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
   function assignmentPicker(row){
     const free=proctors.filter(p=>p.active&&p.email&&!busy.has(p.id));
     const unavailable=proctors.filter(p=>p.active&&busy.has(p.id));
+    if(picker.slot!==row.id)picker={slot:row.id,query:'',selected:new Set()};
+    const availableEmails=new Set(free.map(p=>p.email));
+    const removed=[...picker.selected].filter(email=>!availableEmails.has(email));
+    for(const email of removed)picker.selected.delete(email);
     return `<form data-pp-form="assign-many" data-id="${row.id}">
-      <div class="pp-pick-list" role="group" aria-label="Available proctors">${free.map(p=>`<label class="pp-login"><input type="checkbox" name="email" value="${esc(p.email)}">
-      <span>${esc(p.name)} <small>${esc(p.email)}</small></span></label>`).join('')||loadingState('No available proctors in the directory.')}</div>
-      <button type="submit" ${free.length?'':'disabled'}>Assign selected</button></form>
+      ${input('Search available proctors','proctor_search',picker.query,'type="search" placeholder="Name, email, or vendor" autocomplete="off"')}
+      <div class="pp-pick-list" role="group" aria-label="Available proctors">${free.map(p=>{
+        const vendor=vendorById(p.vendor_id)?.name;
+        const search=directoryKey([p.name,p.email,p.type,vendor].filter(Boolean).join(' '));
+        return `<label class="pp-login" data-proctor-search="${esc(search)}">
+        <input type="checkbox" name="email" value="${esc(p.email)}" ${picker.selected.has(p.email)?'checked':''}>
+        <span>${esc(p.name)} <small>${esc(p.email)}${vendor?' · '+esc(vendor):''}</small></span></label>`;
+      }).join('')}</div>
+      <p class="hint" data-picker-empty hidden>No available proctors match this search.</p>
+      ${removed.length?loadingState(`${removed.length} selected proctor${removed.length===1?' is':'s are'} no longer available for this slot.`):''}
+      <div class="pp-actions"><button type="submit" disabled>Assign selected</button>
+      ${button('Clear selection','clear-proctor-selection')}<span class="hint" data-picker-count role="status"></span></div></form>
       ${unavailable.length?`<details class="pp-busy-list"><summary>Unavailable proctors</summary>${unavailable.map(p=>`<span class="pp-busy">${esc(overlapsText(p.id,busy.get(p.id)))}</span>`).join('')}</details>`:''}`;
+  }
+  function updatePicker(form){
+    const terms=directoryKey(picker.query).split(/\s+/);
+    let shown=0,total=0;
+    for(const option of form.querySelectorAll('[data-proctor-search]')){
+      option.hidden=!terms.every(term=>option.dataset.proctorSearch.includes(term));
+      total++;
+      if(!option.hidden)shown++;
+    }
+    const count=picker.selected.size;
+    const empty=form.querySelector('[data-picker-empty]');
+    empty.hidden=shown>0;
+    empty.textContent=total?'No available proctors match this search.':'No available proctors for this slot.';
+    form.querySelector('[data-picker-count]').textContent=`${count} selected · ${shown} shown`;
+    form.querySelector('[type="submit"]').disabled=!count||assigningSlots.has(form.dataset.id);
+    form.querySelector('[data-pp-action="clear-proctor-selection"]').hidden=!count;
   }
   async function availability(row,excludeRequirement,excludeAssignment){
     const rows=await pages(()=>{
@@ -276,16 +309,24 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
     queuePage=Math.min(queuePage,Math.max(0,Math.ceil(queue.length/20)-1));
     target.innerHTML=queue.length?`<div class="scroll"><table class="activity pp-stage-table">
       <thead><tr><th>Customer</th><th>Slot (IST)</th><th>Required seats</th>
-      <th>${vendorView?'Vendor seats allocated':'Proctors assigned'}</th><th>${vendorView?'Mail status':'Scheduling status'}</th><th>Action</th></tr></thead>
+      <th>${vendorView?'Vendor seats allocated':'Assigned proctors'}</th><th>${vendorView?'Mail status':'Scheduling status'}</th><th>Action</th></tr></thead>
       <tbody>${queue.slice(queuePage*20,queuePage*20+20).map(row=>{
         const mail=mailFor(row);
-        const count=assigned.get(row.id)?.length||0;
+        const people=assigned.get(row.id)||[];
+        const count=people.length;
         const gap=row.proctors_required-count;
         return `<tr><td>${esc(customerName(row))}</td><td>${esc(dateLabel(row.slot_start)+' · '+slotLabel(row))}</td>
-          <td>${row.proctors_required}</td><td>${vendorView?mail.allocated:count}</td>
+          <td>${row.proctors_required}</td><td>${vendorView?mail.allocated:renderAssignedNames(people)}</td>
           <td>${vendorView?mailBadge(mail.status):`<span class="pp-chip ${gap>0?'pp-short':'pp-full'}">${gap>0?(count?`${gap} open`:'Unassigned'):gap===0?'Fully scheduled':`${-gap} over`}</span>`}</td>
-          <td>${button(vendorView?'Manage sharing':'Manage assignments',vendorView?'open-vendors':'open-scheduling',row.id)}</td></tr>`;
-      }).join('')}</tbody></table></div>${pageControls(queuePage,queue.length)}`:loadingState('No slots match these filters.');
+          <td>${button(vendorView?'Manage sharing':'View / assign',vendorView?'open-vendors':'open-scheduling',row.id)}</td></tr>`;
+      }).join('')}</tbody></table></div>${pageControls(queuePage,queue.length)}`:
+      loadingState('No slots match these filters.')+(vendorView?'':`<p class="hint">New slots are added in Work.</p>${button('Open Work','open-work')}`);
+  }
+  function renderAssignedNames(assignments){
+    if(!assignments.length)return '<span class="hint">None assigned</span>';
+    const names=assignments.map(row=>proctor(row.proctor_id)?.name||'Proctor').sort((a,b)=>a.localeCompare(b));
+    const list=items=>`<ul class="pp-roster-names">${items.map(name=>`<li>${esc(name)}</li>`).join('')}</ul>`;
+    return list(names.slice(0,3))+(names.length>3?`<details class="pp-roster-more"><summary>${names.length-3} more</summary>${list(names.slice(3))}</details>`:'');
   }
   function fromNow(customer=''){
     return {live:true,from:istInput(new Date().toISOString()),to:'',customer};
@@ -555,7 +596,8 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
     const {gap,filled,vendor}=staffing(row,assignments);
     return `<section class="panel pp-detail-panel"><div class="section-heading"><div><h2>Assigned proctors</h2>
       <p class="hint">${filled} of ${row.proctors_required} assigned · ${filled-vendor} internal · ${vendor} vendor</p></div>
-      <span class="pp-chip ${gap>0?'pp-short':'pp-full'}">${gap>0?gap+' open':gap<0?-gap+' over':'Fully scheduled'}</span></div>
+      <div class="pp-actions"><span class="pp-chip ${gap>0?'pp-short':'pp-full'}">${gap>0?gap+' open':gap<0?-gap+' over':'Fully scheduled'}</span>
+      ${assignments.some(a=>proctor(a.proctor_id)?.email)?button('Copy assigned emails','copy-assigned-emails',row.id):''}</div></div>
       <div class="pp-assigned-list">${assignments.map(a=>assignmentRow(a,row)).join('')||loadingState('No proctors assigned yet.')}</div></section>
       <section class="panel pp-detail-panel"><div class="section-heading"><h2>Add proctors</h2>${button('Add by email','new-slot-proctor',row.id)}</div>
       ${assignmentPicker(row)}
@@ -593,6 +635,8 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
       <section class="panel pp-detail-heading"><h2>${esc(customerName(row))}</h2>
       <p>${esc(dateLabel(row.slot_start)+' · '+slotLabel(row))} IST · ${row.duration_minutes} min</p>
       ${row.remarks?`<p class="hint">${esc(row.remarks)}</p>`:''}</section>${body}</div>`;
+    const pickerForm=root.querySelector('[data-pp-form="assign-many"]');
+    if(pickerForm)updatePicker(pickerForm);
     if(focusAssignment)focusSlotAssignment();
   }
   let focusAssignment='';
@@ -867,7 +911,22 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
           return;
         }
         case 'close-slot':await showTab(returnTab);return;
+        case 'open-work':await showTab('work');return;
         case 'refresh-stage':await refresh();return;
+        case 'clear-proctor-selection':{
+          const form=control.closest('form');
+          picker.selected.clear();
+          for(const box of form.querySelectorAll('[name="email"]'))box.checked=false;
+          updatePicker(form);
+          form.elements.proctor_search.focus();
+          return;
+        }
+        case 'copy-assigned-emails':{
+          const emails=data.assignments.filter(a=>a.requirement_id===id).map(a=>proctor(a.proctor_id)?.email).filter(Boolean);
+          if(emails.length)await navigator.clipboard.writeText(emails.join('\n'));
+          toast('Assigned emails copied.');
+          return;
+        }
         case 'stage-page':
           if(tab==='login'){loginPage=Number(id);renderLoginResults();}
           else if(isQueue(tab)){queuePage=Number(id);renderQueueResults();}
@@ -1013,7 +1072,15 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
           target.innerHTML=`<div class="pp-preview scroll"><ul>${proctorPreview.map(person=>`<li>${esc(person.name)} · ${esc(person.email)}</li>`).join('')}</ul></div>${button(`Assign ${proctorPreview.length} proctors`,'proctors-save','','')}`;
           return;
         }
-        case 'assign-many':await assignEmails(new FormData(form).getAll('email').map(email=>({email})));break;
+        case 'assign-many':{
+          if(assigningSlots.has(id))return;
+          assigningSlots.add(id);
+          try{
+            await assignEmails(new FormData(form).getAll('email').map(email=>({email})));
+            if(picker.slot===id)picker.selected.clear();
+          }finally{assigningSlots.delete(id);}
+          break;
+        }
         case 'assign-email':
           await assignEmails([parseProctor(v.email,v.name,v.type,v.vendor_id)]);
           dialog.close();break;
@@ -1074,11 +1141,23 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
       if(preview)preview.innerHTML=`<p class="error" role="alert">${esc(error.message)}</p>`;
       else reportError(error);
     }
-    finally{if(submitter)submitter.disabled=false;}
+    finally{
+      if(submitter)submitter.disabled=false;
+      if(action==='assign-many'){
+        const current=root.querySelector('[data-pp-form="assign-many"]');
+        if(current?.dataset.id===id)updatePicker(current);
+      }
+    }
   };
 
   root.addEventListener('click',onClick);
   root.addEventListener('submit',onSubmit);
+  root.addEventListener('input',event=>{
+    const control=event.target;
+    if(control.name!=='proctor_search'||control.form?.dataset.ppForm!=='assign-many')return;
+    picker.query=control.value;
+    updatePicker(control.form);
+  });
   dialogBody.addEventListener('click',onClick);
   dialogBody.addEventListener('submit',onSubmit);
   root.addEventListener('change',async event=>{
@@ -1089,6 +1168,10 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
       return;
     }
     const kind=control.form?.dataset.ppForm;
+    if(control.name==='email'&&kind==='assign-many'){
+      if(control.checked)picker.selected.add(control.value);else picker.selected.delete(control.value);
+      updatePicker(control.form);
+    }
     if(control.name==='customer_id'&&kind==='create-requirement'){
       const selected=directory.find(row=>row.id===control.value);
       if(selected)control.form.elements.duration_minutes.value=selected.default_duration_minutes;
