@@ -22,13 +22,14 @@ export const slotLabel=(slot,day=dayOf(Date.parse(slot.slot_start)))=>{
 };
 export const overlaps=(a,b)=>Date.parse(a.slot_start)<Date.parse(b.slot_end)&&Date.parse(a.slot_end)>Date.parse(b.slot_start);
 export const textEscape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-export const requirementColumns=['Customer','Slot start IST','Duration minutes','Proctors required','Remarks'];
+export const requirementColumns=['Customer','Date','Time','Duration minutes','Proctors required','Remarks'];
+const legacyRequirementColumns=['Customer','Slot start IST','Duration minutes','Proctors required','Remarks'];
 export const proctorColumns=['Email','Proctor name','Type','Vendor'];
 export const vendorCc='managedservices@talview.com';
 export const directoryKey=value=>String(value??'').trim().toLowerCase();
 export const emailValid=value=>/^[^\s@,;]+@[^\s@,;]+[.][^\s@,;]+$/.test(value);
 
-export async function readPlannerCsv(file,columns){
+async function parsePlannerCsv(file,layouts){
   if(!file||file.size>4000000||!file.name.toLowerCase().endsWith('.csv'))throw Error('Choose a CSV file under 4 MB.');
   const source=(await file.text()).replace(/^\uFEFF/,'');
   const rows=[];let values=[],value='',quoted=false,closed=false;
@@ -54,10 +55,63 @@ export async function readPlannerCsv(file,columns){
   values.push(value.trim());
   if(values.some(Boolean))rows.push(values);
   const header=rows.shift()||[];
-  if(header.length!==columns.length||columns.some((col,i)=>directoryKey(col)!==directoryKey(header[i])))throw Error('Use the CSV template column names and order.');
+  const columns=layouts.find(layout=>layout.length===header.length&&layout.every((col,i)=>directoryKey(col)===directoryKey(header[i])));
+  if(!columns)throw Error('Use the CSV template column names and order.');
   if(!rows.length||rows.length>500)throw Error('Upload 1 to 500 rows at a time.');
   if(rows.some(row=>row.length>columns.length))throw Error('A row contains extra columns. Put text containing commas inside double quotes.');
-  return rows;
+  return {rows,columns};
+}
+
+export async function readPlannerCsv(file,columns){
+  return (await parsePlannerCsv(file,[columns])).rows;
+}
+
+const months=['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
+const pad=value=>String(value).padStart(2,'0');
+function csvDate(value){
+  const raw=String(value??'').trim();
+  let date=raw;
+  const named=raw.match(/^(\d{1,2})[ -]+([a-z]{3})[ -]+(\d{2}|\d{4})$/i);
+  const slash=raw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/);
+  if(named||slash){
+    const day=named?named[1]:slash[2];
+    const month=named?months.indexOf(named[2].toLowerCase())+1:slash[1];
+    const year=(named||slash)[3];
+    date=(year.length===2?'20'+year:year)+'-'+pad(month)+'-'+pad(day);
+  }
+  try{parseIST(date+'T00:00');}
+  catch{throw Error('Use a Date such as 23 Dec 26.');}
+  return date;
+}
+
+function csvTime(value){
+  const match=String(value??'').trim().match(/^(\d{1,2}):([0-5]\d)(?::00)?\s*([ap]m)?$/i);
+  if(!match)throw Error('Use a Time such as 01:00 PM.');
+  const [,rawHour,minutes,period]=match;
+  let hour=Number(rawHour);
+  if(period){
+    if(hour<1||hour>12)throw Error('Use a Time such as 01:00 PM.');
+    hour=hour%12+(period.toLowerCase()==='pm'?12:0);
+  }else if(hour>23)throw Error('Use a Time such as 01:00 PM.');
+  return pad(hour)+':'+minutes;
+}
+
+export async function readRequirementCsv(file){
+  const {rows,columns}=await parsePlannerCsv(file,[requirementColumns,legacyRequirementColumns]);
+  return rows.map((row,index)=>{
+    let [name,date,time,duration,count,remarks='']=row;
+    try{
+      if(columns===legacyRequirementColumns){
+        [name,,duration,count,remarks='']=row;
+        const combined=date?.match(/^(.+?)[T\s]+(\d{1,2}:\d{2}.*)$/);
+        if(!combined)throw Error('Enter the date and time or use the new CSV template.');
+        [,date,time]=combined;
+      }
+      return {name,slotStart:parseIST(csvDate(date)+'T'+csvTime(time)),duration,count,remarks};
+    }catch(error){
+      throw Error('Row '+(index+2)+' · '+error.message);
+    }
+  });
 }
 
 export function vendorEmail({customer,vendor,seats,slot}){

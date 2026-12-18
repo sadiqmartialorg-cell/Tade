@@ -1,6 +1,6 @@
 import {statuses,minute,dayOf,addDays,dayStart,istInput,parseIST,hhmm,dateLabel,slotLabel,
-  textEscape as esc,result,pages,byRequirement,conflictIDs,readPlannerCsv,requirementColumns,proctorColumns,
-  directoryKey,emailValid,vendorEmail,vendorMailto} from './proctor-planner-data.js?v=planner-workflow';
+  textEscape as esc,result,pages,byRequirement,conflictIDs,readPlannerCsv,readRequirementCsv,requirementColumns,proctorColumns,
+  directoryKey,emailValid,vendorEmail,vendorMailto} from './proctor-planner-data.js?v=requirement-date-time';
 
 const input=(label,name,value='',attrs='')=>`<label class="field">${label}<input name="${name}" value="${esc(value)}" ${attrs}></label>`;
 const select=(label,name,options,value='',attrs='')=>`<label class="field">${label}<select name="${name}" ${attrs}>${options.map(([key,text])=>`<option value="${esc(key)}"${String(value)===String(key)?' selected':''}>${esc(text)}</option>`).join('')}</select></label>`;
@@ -32,7 +32,7 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
   const rpc=(name,args)=>result(supabase.rpc('pp_'+name,args));
   const slotById=id=>data.requirements.find(row=>row.id===id);
   const overlapsText=(person,slot)=>`⚠ ${proctor(person)?.name||'Proctor'} is already assigned to ${slot.customer||customerName(slot)} ${slotLabel(slot)} IST`;
-  const customerOptions=(all=false)=>[['',all?'All customers':'Choose a customer'],...directory.map(row=>[row.id,row.name]),
+  const customerOptions=(all=false,placeholder=all?'All customers':'Choose a customer')=>[['',placeholder],...directory.map(row=>[row.id,row.name]),
     ...(all?customers.filter(row=>!directory.some(c=>c.planner_id===row.id)).map(row=>[row.id,row.name]):[])];
   const vendorOptions=(current='')=>[['','Choose a vendor'],...vendors.filter(row=>row.active||row.id===current).map(row=>[row.id,row.name])];
   function reportError(error){
@@ -147,23 +147,27 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
   function renderWork(){
     const title=planner()?'Slots for '+dateLabel(dayStart(workDay)):'My slots '+(workDay===dayOf()?'today':dateLabel(dayStart(workDay)));
     root.innerHTML=`<div class="pp-work ${planner()?'':'pp-readonly'}">${planner()?`<section class="panel"><h2>Requirement Builder</h2>
+      <form data-pp-form="create-requirement">
+      ${requirementFields()}<button type="submit">Save requirement</button>
+      </form>
+      <details class="pp-bulk"><summary>Upload requirements CSV</summary>
       <form data-pp-form="requirements-preview">
       <label class="field">Requirements CSV<input type="file" name="file" accept=".csv,text/csv" required></label>
-      <p class="hint">Use one row per slot. Enter slot start in IST as YYYY-MM-DD HH:MM. Duration can be left blank for the customer default.</p>
+      <p class="hint">Use one row per slot. Enter Date as 23 Dec 26 and Time as 01:00 PM (IST). Leave duration blank to use the customer default.</p>
       <div class="pp-actions"><button type="submit">Preview CSV</button>${button('Download template','requirements-template')}</div>
-      </form><div id="ppBulkPreview"></div></section>`:''}
+      </form><div id="ppBulkPreview" aria-live="polite"></div></details></section>`:''}
       <section class="panel pp-work-slots"><div class="section-heading"><h2 id="ppWorkTitle">${esc(title)}</h2>
       <label class="pp-inline-field">Date <input id="ppWorkDate" type="date" value="${workDay}"></label></div>
       <div id="ppSlots">${loadingState('Loading slots…')}</div></section></div>`;
   }
-  function requirementFields(row){
-    const local=istInput(row.slot_start);
+  function requirementFields(row={}){
+    const local=row.slot_start?istInput(row.slot_start):workDay+'T09:00';
     const shared=directory.find(c=>c.planner_id===row.customer_id);
     const selected=shared?.id||row.customer_id;
-    return `${select('Customer','customer_id',customerOptions(true),selected,'required')}
+    return `${select('Customer','customer_id',customerOptions(Boolean(row.id),'Choose a customer'),selected,'required')}
       <div class="row">${input('Exam date','date',local.slice(0,10),'type="date" required')}${input('Slot start (IST)','time',local.slice(11,16),'type="time" required')}</div>
-      <div class="row">${input('Duration (minutes)','duration_minutes',row.duration_minutes,'type="number" min="1" max="1440" required')}
-      ${input('Proctors required','proctors_required',row.proctors_required,'type="number" min="1" max="10000" required')}</div>
+      <div class="row">${input('Duration (minutes)','duration_minutes',row.duration_minutes??60,'type="number" min="1" max="1440" required')}
+      ${input('Proctors required','proctors_required',row.proctors_required??1,'type="number" min="1" max="10000" required')}</div>
       ${notes('Remarks',row.remarks)}`;
   }
   function staffing(row,assignments){
@@ -771,6 +775,19 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
     const v=formValues(form),id=form.dataset.id;
     try{
       switch(action){
+        case 'create-requirement':{
+          const requestId=form.dataset.id||crypto.randomUUID();
+          form.dataset.id=requestId;
+          await saveRequirements([{...requirementValues(v),id:requestId}]);
+          delete form.dataset.id;
+          if(root.contains(form)){
+            workDay=v.date;
+            root.querySelector('#ppWorkDate').value=workDay;
+            form.elements.remarks.value='';
+          }
+          await catalog();
+          toast('Requirement saved.');break;
+        }
         case 'edit-requirement':
           await saveRequirements([requirementValues(v)],id);
           if(dialog.open)dialog.close();
@@ -780,12 +797,10 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
           bulkRows=[];
           const target=root.querySelector('#ppBulkPreview');
           target.replaceChildren();
-          const rows=await readPlannerCsv(v.file,requirementColumns);
-          bulkRows=rows.map(([name,start,duration,count,remarks=''],index)=>{
+          const rows=await readRequirementCsv(v.file);
+          bulkRows=rows.map(({name,slotStart,duration,count,remarks},index)=>{
             const client=directory.find(row=>directoryKey(row.name)===directoryKey(name));
             if(!client)throw Error('Row '+(index+2)+' · Customer must exist in the shared directory.');
-            let slotStart;
-            try{slotStart=parseIST(start);}catch{throw Error('Row '+(index+2)+' · Use YYYY-MM-DD HH:MM in IST.');}
             const minutes=Number(duration||client.default_duration_minutes),seats=Number(count);
             if(!Number.isInteger(minutes)||minutes<1||minutes>1440||!Number.isInteger(seats)||seats<1||seats>10000||remarks.length>2000)
               throw Error('Row '+(index+2)+' · Check the duration, seat count, and remarks.');
@@ -851,7 +866,11 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
         default:return;
       }
       await refresh();
-    }catch(error){reportError(error);}
+    }catch(error){
+      const preview=action==='requirements-preview'&&root.querySelector('#ppBulkPreview');
+      if(preview)preview.innerHTML=`<p class="error" role="alert">${esc(error.message)}</p>`;
+      else reportError(error);
+    }
     finally{if(submitter)submitter.disabled=false;}
   };
 
@@ -867,6 +886,10 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
       return;
     }
     const kind=control.form?.dataset.ppForm;
+    if(control.name==='customer_id'&&kind==='create-requirement'){
+      const selected=directory.find(row=>row.id===control.value);
+      if(selected)control.form.elements.duration_minutes.value=selected.default_duration_minutes;
+    }
     if(control.name==='file'&&kind==='requirements-preview'){
       bulkRows=[];
       root.querySelector('#ppBulkPreview').replaceChildren();
