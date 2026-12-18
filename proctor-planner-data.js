@@ -1,4 +1,4 @@
-export const statuses={not_needed:'Not needed',pending:'Pending',shared:'Shared',received:'Received'};
+export const statuses={pending:'Yet to share',shared:'Shared',received:'Received',partially_received:'Partially received'};
 export const minute=60000;
 const offset=330*minute;
 export const dayOf=(ms=Date.now())=>new Date(Number(ms)+offset).toISOString().slice(0,10);
@@ -22,22 +22,61 @@ export const slotLabel=(slot,day=dayOf(Date.parse(slot.slot_start)))=>{
 };
 export const overlaps=(a,b)=>Date.parse(a.slot_start)<Date.parse(b.slot_end)&&Date.parse(a.slot_end)>Date.parse(b.slot_start);
 export const textEscape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const months=['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
-export function parsePaste(text) {
-  const lines=text.split(/\r?\n/).map((raw,index)=>({raw:raw.trim(),line:index+1})).filter(row=>row.raw);
-  if(!lines.length)throw Error('Paste at least one requirement.');
-  if(lines.length>500)throw Error('Paste up to 500 requirements at a time.');
-  return lines.map(({raw,line})=>{
-    const match=raw.match(/^(\d{1,2})\s+([A-Z]{3})\s+(\d{2}|\d{4})\s+(\d{1,2}):(\d{2})\s*(AM|PM)\s+(\d+)(?:\s+PROCTORS?(?:\s+REQUIRED)?)?$/i);
-    if(!match)throw Error('Check the date, time and proctor count on line '+line+'.');
-    const [,day,month,year,hour,minutes,half,count]=match;
-    const monthNumber=months.indexOf(month.toUpperCase())+1;
-    if(!monthNumber||Number(hour)<1||Number(hour)>12||Number(count)<1||Number(count)>10000)throw Error('Check the values on line '+line+'.');
-    const hour24=Number(hour)%12+(half.toUpperCase()==='PM'?12:0);
-    const local=(year.length===2?'20'+year:year)+'-'+String(monthNumber).padStart(2,'0')+'-'+day.padStart(2,'0')+'T'+String(hour24).padStart(2,'0')+':'+minutes;
-    try{return {slot_start:parseIST(local),proctors_required:Number(count)};}
-    catch{throw Error('Check the date and time on line '+line+'.');}
-  });
+export const requirementColumns=['Customer','Slot start IST','Duration minutes','Proctors required','Remarks'];
+export const proctorColumns=['Email','Proctor name','Type','Vendor'];
+export const vendorCc='managedservices@talview.com';
+export const directoryKey=value=>String(value??'').trim().toLowerCase();
+export const emailValid=value=>/^[^\s@,;]+@[^\s@,;]+[.][^\s@,;]+$/.test(value);
+
+export async function readPlannerCsv(file,columns){
+  if(!file||file.size>4000000||!file.name.toLowerCase().endsWith('.csv'))throw Error('Choose a CSV file under 4 MB.');
+  const source=(await file.text()).replace(/^\uFEFF/,'');
+  const rows=[];let values=[],value='',quoted=false,closed=false;
+  for(let i=0;i<source.length;i++){
+    const c=source[i];
+    if(quoted){
+      if(c!=='"'){value+=c;continue;}
+      if(source[i+1]==='"'){value+='"';i++;continue;}
+      quoted=false;closed=true;continue;
+    }
+    if(c===','||c==='\n'||c==='\r'){
+      values.push(value.trim());value='';closed=false;
+      if(c===',')continue;
+      if(c==='\r'&&source[i+1]==='\n')i++;
+      if(values.some(Boolean))rows.push(values);
+      values=[];continue;
+    }
+    if(c==='"'&&!value&&!closed){quoted=true;continue;}
+    if(closed||c==='"')throw Error('Check the quotation marks in the CSV file.');
+    value+=c;
+  }
+  if(quoted)throw Error('Check the quotation marks in the CSV file.');
+  values.push(value.trim());
+  if(values.some(Boolean))rows.push(values);
+  const header=rows.shift()||[];
+  if(header.length!==columns.length||columns.some((col,i)=>directoryKey(col)!==directoryKey(header[i])))throw Error('Use the CSV template column names and order.');
+  if(!rows.length||rows.length>500)throw Error('Upload 1 to 500 rows at a time.');
+  if(rows.some(row=>row.length>columns.length))throw Error('A row contains extra columns. Put text containing commas inside double quotes.');
+  return rows;
+}
+
+export function vendorEmail({customer,vendor,seats,slot}){
+  const subject='Proctor coverage request | '+customer.replace(/[\r\n]+/g,' ')+' | '+dateLabel(slot.slot_start);
+  const body=[
+    'Hi '+vendor+' team,','',
+    'Could you confirm proctor coverage for the following exam slot?',
+    'Customer: '+customer,'Date: '+dateLabel(slot.slot_start),
+    'Slot: '+slotLabel(slot)+' IST','Duration: '+slot.duration_minutes+' minutes',
+    'Proctors requested from your team: '+seats,'',
+    'Please reply with the names and email addresses of the proctors you can provide, and let us know if any seats cannot be covered.',
+    '', 'Thank you,','Talview Managed Services',
+  ].join('\r\n');
+  return {subject,body};
+}
+
+export function vendorMailto(emails,{subject,body}){
+  return 'mailto:'+emails.map(address=>encodeURIComponent(address).replace('%40','@')).join(',')+
+    '?cc='+encodeURIComponent(vendorCc)+'&subject='+encodeURIComponent(subject)+'&body='+encodeURIComponent(body);
 }
 
 export async function result(query){

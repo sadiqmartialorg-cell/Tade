@@ -1,5 +1,6 @@
 import {statuses,minute,dayOf,addDays,dayStart,istInput,parseIST,hhmm,dateLabel,slotLabel,
-  textEscape as esc,parsePaste,result,pages,byRequirement,conflictIDs} from './proctor-planner-data.js';
+  textEscape as esc,result,pages,byRequirement,conflictIDs,readPlannerCsv,requirementColumns,proctorColumns,
+  directoryKey,emailValid,vendorEmail,vendorMailto} from './proctor-planner-data.js?v=planner-workflow';
 
 const input=(label,name,value='',attrs='')=>`<label class="field">${label}<input name="${name}" value="${esc(value)}" ${attrs}></label>`;
 const select=(label,name,options,value='',attrs='')=>`<label class="field">${label}<select name="${name}" ${attrs}>${options.map(([key,text])=>`<option value="${esc(key)}"${String(value)===String(key)?' selected':''}>${esc(text)}</option>`).join('')}</select></label>`;
@@ -16,20 +17,32 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
   const visible=()=>document.getElementById('proctorPlannerView').classList.contains('active');
   const planner=()=>getGrant()?.module_role==='planner';
   const firstDay=dayOf();
-  let workDay=firstDay,tab='work',data={requirements:[],assignments:[]},customers=[],proctors=[];
+  let workDay=firstDay,tab='work',data={requirements:[],assignments:[]},customers=[],proctors=[],directory=[],vendors=[];
+  let detailId='',allocations=[],drafts=[],busy=new Map(),canManageVendors=false,drill='';
   let settings={login_alert_minutes:10,short_warning_minutes:180},catalogReady=false,channel=null,refreshTimer,clockTimer;
   let loadNumber=0,authGeneration=0,alertDay='',alertRows=[],historyType='requirements',historyPage=0,historyFilters={};
   let dashboardFilters={from:firstDay,to:addDays(firstDay,1),customer:''};
-  const expanded=new Set(),busyBySlot=new Map();
   let loadDashboard=()=>{};
   const table=(key)=>supabase.from('pp_'+key);
   const customer=id=>customers.find(row=>row.id===id);
   const proctor=id=>proctors.find(row=>row.id===id);
-  const customerName=row=>customer(row.customer_id)?.name||'Customer';
+  const customerName=row=>directory.find(c=>c.planner_id===row.customer_id)?.name||customer(row.customer_id)?.name||'Customer';
+  const matchesCustomer=(row,id)=>!id||row.customer_id===id||directory.find(c=>c.id===id)?.planner_id===row.customer_id;
+  const vendorById=id=>vendors.find(row=>row.id===id);
+  const rpc=(name,args)=>result(supabase.rpc('pp_'+name,args));
   const slotById=id=>data.requirements.find(row=>row.id===id);
   const overlapsText=(person,slot)=>`⚠ ${proctor(person)?.name||'Proctor'} is already assigned to ${slot.customer||customerName(slot)} ${slotLabel(slot)} IST`;
-  const customerOptions=(all=false)=>[['',all?'All customers':'Choose a customer'],...customers.filter(row=>all||row.active).map(row=>[row.id,row.name])];
-  const reportError=error=>toast(error?.message||'Proctor Planner request failed.');
+  const customerOptions=(all=false)=>[['',all?'All customers':'Choose a customer'],...directory.map(row=>[row.id,row.name]),
+    ...(all?customers.filter(row=>!directory.some(c=>c.planner_id===row.id)).map(row=>[row.id,row.name]):[])];
+  const vendorOptions=(current='')=>[['','Choose a vendor'],...vendors.filter(row=>row.active||row.id===current).map(row=>[row.id,row.name])];
+  function reportError(error){
+    const message=error?.message||'Proctor Planner request failed.';
+    if(dialog.open){
+      const feedback=dialogBody.querySelector('[data-pp-dialog-error]');
+      if(feedback){feedback.textContent=message;feedback.hidden=false;return;}
+    }
+    toast(message);
+  }
   const formValues=form=>Object.fromEntries(new FormData(form));
   const loadingState=text=>`<p class="hint" role="status">${esc(text)}</p>`;
 
@@ -41,9 +54,12 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
       pages(()=>table('customers').select('*').order('name').order('id')),
       pages(()=>table('proctors').select('*').order('name').order('id')),
       planner()?result(table('settings').select('login_alert_minutes,short_warning_minutes').eq('id',1).single()):null,
-    ]).then(([clients,people,nextSettings])=>{
+      planner()?rpc('workflow_catalog'):null,
+      planner()?pages(()=>table('vendors').select('*').order('name').order('id')):[],
+    ]).then(([clients,people,nextSettings,shared,partners])=>{
       if(auth!==authGeneration||!getGrant())return;
-      customers=clients;proctors=people;
+      customers=clients;proctors=people;vendors=partners;
+      directory=shared?.customers||[];canManageVendors=shared?.manageVendors===true;
       if(nextSettings)settings=nextSettings;
       catalogReady=true;
     }).finally(()=>{if(catalogLoad===pending)catalogLoad=null;});
@@ -63,7 +79,7 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
   }
   function openDialog(title,body){
     document.getElementById('ppDialogTitle').textContent=title;
-    dialogBody.innerHTML=body;
+    dialogBody.innerHTML='<p class="error" data-pp-dialog-error role="alert" hidden></p>'+body;
     if(!dialog.open)dialog.showModal();
   }
   document.getElementById('ppCloseDialog').addEventListener('click',()=>dialog.close());
@@ -92,9 +108,8 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
         tablesChanged.add(event.payload?.table);
         clearTimeout(refreshTimer);
         refreshTimer=setTimeout(async()=>{
-          const catalogChanged=[...tablesChanged].some(name=>['pp_customers','pp_proctors','pp_settings'].includes(name));
+          const catalogChanged=[...tablesChanged].some(name=>['pp_customers','pp_proctors','pp_settings','pp_vendors'].includes(name));
           tablesChanged.clear();
-          busyBySlot.clear();pendingPickers.clear();
           try{
             if(catalogChanged)await catalog();
             if(visible()&&(tab!=='settings'||!root.contains(document.activeElement)))await refresh();
@@ -109,7 +124,8 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
     clearInterval(clockTimer);clockTimer=null;
     clearTimeout(refreshTimer);tablesChanged.clear();catalogReady=false;loadNumber++;alertRows=[];alertDay='';
     data={requirements:[],assignments:[]};customers=[];proctors=[];
-    expanded.clear();busyBySlot.clear();pendingPickers.clear();
+    detailId='';allocations=[];drafts=[];directory=[];vendors=[];busy.clear();canManageVendors=false;
+    bulkRows=[];proctorPreview=[];importPreview=null;
     if(dialog.open)dialog.close();
     root.replaceChildren();
     alertList();
@@ -121,7 +137,7 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
     if(!getGrant())return;
     alertList();
     if(planner()&&alertDay!==dayOf())refreshAlerts().catch(()=>{});
-    if(!visible()||tab!=='work')return;
+    if(!visible()||tab!=='work'&&!detailId)return;
     for(const badge of root.querySelectorAll('[data-pp-login-start]'))badge.hidden=Date.now()<Date.parse(badge.dataset.ppLoginStart);
     for(const row of root.querySelectorAll('[data-pp-short-start]')){
       const delta=Date.parse(row.dataset.ppShortStart)-Date.now();
@@ -129,25 +145,26 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
     }
   }
   function renderWork(){
-    const workingTitle=planner()?'Slots for '+dateLabel(dayStart(workDay)):'My slots '+(workDay===dayOf()?'today':dateLabel(dayStart(workDay)));
+    const title=planner()?'Slots for '+dateLabel(dayStart(workDay)):'My slots '+(workDay===dayOf()?'today':dateLabel(dayStart(workDay)));
     root.innerHTML=`<div class="pp-work ${planner()?'':'pp-readonly'}">${planner()?`<section class="panel"><h2>Requirement Builder</h2>
-      <form id="ppRequirementsForm" data-pp-form="create-requirement">${requirementFields({},true)}
-      <div class="form-actions"><button type="submit">Save requirement</button></div></form>
-      <details class="pp-bulk"><summary>Bulk paste</summary><form data-pp-form="bulk-preview">
-      ${select('Customer','customer_id',customerOptions(),'','required')}
-      <label class="field">Requirements<textarea name="lines" placeholder="18 DEC 26 5:30 AM  2 Proctor required" required></textarea></label>
-      <button type="submit" class="secondary">Preview</button></form><div id="ppBulkPreview"></div></details></section>`:''}
-      <section class="panel pp-work-slots"><div class="section-heading"><h2 id="ppWorkTitle">${esc(workingTitle)}</h2>
+      <form data-pp-form="requirements-preview">
+      <label class="field">Requirements CSV<input type="file" name="file" accept=".csv,text/csv" required></label>
+      <p class="hint">Use one row per slot. Enter slot start in IST as YYYY-MM-DD HH:MM. Duration can be left blank for the customer default.</p>
+      <div class="pp-actions"><button type="submit">Preview CSV</button>${button('Download template','requirements-template')}</div>
+      </form><div id="ppBulkPreview"></div></section>`:''}
+      <section class="panel pp-work-slots"><div class="section-heading"><h2 id="ppWorkTitle">${esc(title)}</h2>
       <label class="pp-inline-field">Date <input id="ppWorkDate" type="date" value="${workDay}"></label></div>
-      ${planner()?button('Copy requirement for vendor','copy-vendor'):''}<div id="ppSlots">${loadingState('Loading slots…')}</div></section></div>`;
+      <div id="ppSlots">${loadingState('Loading slots…')}</div></section></div>`;
   }
-  function requirementFields(row={},allowCustomerAdd=false){
-    const local=row.slot_start?istInput(row.slot_start):workDay+'T08:00';
-    return `<div class="pp-customer-field">${select('Customer','customer_id',customerOptions(Boolean(row.id)),row.customer_id,'required')}${allowCustomerAdd?button('+ Add customer','new-customer'):''}</div>
+  function requirementFields(row){
+    const local=istInput(row.slot_start);
+    const shared=directory.find(c=>c.planner_id===row.customer_id);
+    const selected=shared?.id||row.customer_id;
+    return `${select('Customer','customer_id',customerOptions(true),selected,'required')}
       <div class="row">${input('Exam date','date',local.slice(0,10),'type="date" required')}${input('Slot start (IST)','time',local.slice(11,16),'type="time" required')}</div>
-      <div class="row">${input('Duration (minutes)','duration_minutes',row.duration_minutes??60,'type="number" min="1" max="1440" required')}
-      ${input('Proctors required','proctors_required',row.proctors_required??1,'type="number" min="1" max="10000" required')}</div>
-      ${select('Vendor share status','vendor_share_status',statusOptions,row.vendor_share_status||'not_needed')}${notes('Remarks',row.remarks)}`;
+      <div class="row">${input('Duration (minutes)','duration_minutes',row.duration_minutes,'type="number" min="1" max="1440" required')}
+      ${input('Proctors required','proctors_required',row.proctors_required,'type="number" min="1" max="10000" required')}</div>
+      ${notes('Remarks',row.remarks)}`;
   }
   function staffing(row,assignments){
     const filled=assignments.length,gap=row.proctors_required-filled;
@@ -155,23 +172,24 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
   }
   function assignmentRow(a,row){
     const name=proctor(a.proctor_id)?.name||'Proctor';
-    const detail=planner()?proctor(a.proctor_id)?.type||'':'';
-    return `<div class="pp-assignment"><div><strong>${esc(name)}</strong>${detail?` <small>${esc(detail)}</small>`:''}
+    const person=proctor(a.proctor_id);
+    const detail=planner()?[person?.email,vendorById(person?.vendor_id)?.name||person?.type].filter(Boolean).join(' · '):'';
+    return `<div class="pp-assignment" id="pp-assignment-${esc(a.id)}"><div><strong>${esc(name)}</strong>${detail?` <small>${esc(detail)}</small>`:''}
       ${a.remarks?`<small class="pp-assignment-note">${esc(a.remarks)}</small>`:''}</div>
       <label class="pp-login"><input type="checkbox" data-pp-login="${esc(a.id)}" ${a.logged_in?'checked':''}> Logged in</label>
       ${a.logged_in?`<small>${esc(dateLabel(a.logged_in_at)+' '+hhmm(a.logged_in_at)+' IST')}</small>`:
       `<span class="pp-chip pp-short" data-pp-login-start="${esc(row.slot_start)}" ${Date.now()<Date.parse(row.slot_start)?'hidden':''}>⚠ Not logged in</span>`}
       ${planner()?button('Remove','remove-assignment',a.id,'secondary'):''}</div>`;
   }
-  const assignmentPicker=row=>{
-    const busy=busyBySlot.get(row.id);
-    if(!busy)return loadingState('Checking availability…');
-    const options=[['','Choose a proctor'],...proctors.filter(p=>p.active&&!busy.has(p.id)).map(p=>[p.id,p.name+' · '+p.type])];
-    const conflicts=proctors.filter(p=>p.active&&busy.has(p.id)).map(p=>`<span class="pp-busy" title="${esc(overlapsText(p.id,busy.get(p.id)))}">${esc(p.name)} · ${esc(busy.get(p.id).customer)} ${esc(slotLabel(busy.get(p.id)))} IST</span>`).join('');
-    return `<form class="pp-inline-form" data-pp-form="assign" data-id="${esc(row.id)}">
-      ${select('Assign proctor','proctor_id',options,'','required')}<button type="submit" ${options.length<2?'disabled':''}>Assign</button></form>
-      ${conflicts?`<details class="pp-busy-list"><summary>Unavailable proctors</summary>${conflicts}</details>`:''}`;
-  };
+  function assignmentPicker(row){
+    const free=proctors.filter(p=>p.active&&p.email&&!busy.has(p.id));
+    const unavailable=proctors.filter(p=>p.active&&busy.has(p.id));
+    return `<form data-pp-form="assign-many" data-id="${row.id}">
+      <div class="pp-pick-list" role="group" aria-label="Available proctors">${free.map(p=>`<label class="pp-login"><input type="checkbox" name="email" value="${esc(p.email)}">
+      <span>${esc(p.name)} <small>${esc(p.email)}</small></span></label>`).join('')||loadingState('No available proctors in the directory.')}</div>
+      <button type="submit" ${free.length?'':'disabled'}>Assign selected</button></form>
+      ${unavailable.length?`<details class="pp-busy-list"><summary>Unavailable proctors</summary>${unavailable.map(p=>`<span class="pp-busy">${esc(overlapsText(p.id,busy.get(p.id)))}</span>`).join('')}</details>`:''}`;
+  }
   async function availability(row,excludeRequirement,excludeAssignment){
     const rows=await pages(()=>{
       let query=table('assignments').select('proctor_id,slot_start,slot_end,pp_requirements(pp_customers(name))')
@@ -190,23 +208,18 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
     if(!data.requirements.length){container.innerHTML=loadingState(planner()?'No slots for this date.':'No assigned slots for this date.');return;}
     const groups=Map.groupBy(data.requirements,row=>row.customer_id);
     const assigned=byRequirement(data.assignments);
-    container.innerHTML=[...groups].map(([id,slots])=>`<section class="pp-customer-group"><h3>${esc(customer(id)?.name||'Customer')}</h3>
+    container.innerHTML=[...groups.values()].map(slots=>`<section class="pp-customer-group"><h3>${esc(customerName(slots[0]))}</h3>
       ${slots.map(row=>{
         const people=assigned.get(row.id)||[];
         if(!planner())return `<article class="pp-my-slot"><strong>${esc(slotLabel(row,workDay))} IST</strong>${people.map(a=>assignmentRow(a,row)).join('')}</article>`;
         const {gap,filled,vendor}=staffing(row,people);
         const status=gap>0?`Short by ${gap}`:gap<0?`Over by ${-gap}`:'Fully staffed';
-        const warn=gap>0&&['not_needed','pending'].includes(row.vendor_share_status);
-        return `<details class="pp-slot" data-pp-slot="${esc(row.id)}" ${warn?`data-pp-short-start="${esc(row.slot_start)}"`:''} ${expanded.has(row.id)?'open':''}>
-          <summary class="pp-slot-summary"><strong>${esc(slotLabel(row,workDay))} IST</strong>
+        const warn=gap>0&&row.vendor_share_status==='pending';
+        return `<div class="pp-slot" ${warn?`data-pp-short-start="${esc(row.slot_start)}"`:''}>
+          <div class="pp-slot-summary"><strong>${esc(slotLabel(row,workDay))} IST</strong>
           <span>Required <b>${row.proctors_required}</b></span><span>Assigned <b>${filled}</b> <small>${filled-vendor} internal · ${vendor} vendor</small></span>
-          <span>Gap <b>${Math.max(gap,0)}</b></span><span>${esc(statuses[row.vendor_share_status])}</span><span class="pp-chip ${gap>0?'pp-short':gap<0?'pp-over':'pp-full'}">${status}</span></summary>
-          <div class="pp-slot-details">${people.map(a=>assignmentRow(a,row)).join('')||loadingState('No proctors assigned yet.')}
-          <div data-pp-picker="${esc(row.id)}">${assignmentPicker(row)}</div>
-          ${row.remarks?`<p class="hint">${esc(row.remarks)}</p>`:''}
-          <div class="pp-actions">${!['shared','received'].includes(row.vendor_share_status)?button('Mark shared with vendor','mark-shared',row.id):''}
-          ${row.vendor_share_status==='shared'?button('Mark received','mark-received',row.id):''}
-          ${button('Edit','edit-requirement',row.id)}${button('Delete','delete-requirement',row.id,'danger')}</div></div></details>`;
+          <span>${esc(statuses[row.vendor_share_status]||statuses.pending)}</span><span class="pp-chip ${gap>0?'pp-short':gap<0?'pp-over':'pp-full'}">${status}</span>
+          ${button('Open slot','open-slot',row.id)}</div></div>`;
       }).join('')}</section>`).join('');
     tick();
   }
@@ -236,7 +249,7 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
     const requirements=data.requirements.filter(row=>{
       const assignments=mapped.get(row.id)||[];
       const {gap}=staffing(row,assignments);
-      if(filters.customer&&row.customer_id!==filters.customer)return false;
+      if(!matchesCustomer(row,filters.customer))return false;
       const people=assignments.filter(a=>(!filters.proctor||a.proctor_id===filters.proctor)&&(!filters.type||proctor(a.proctor_id)?.type===filters.type)&&
         (filters.status==='logged'?a.logged_in:filters.status==='unlogged'?!a.logged_in:true));
       if((filters.proctor||filters.type||['logged','unlogged'].includes(filters.status))&&!people.length)return false;
@@ -273,7 +286,7 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
     const lower=Date.parse(dayStart(dashboardFilters.from)),upper=Date.parse(dayStart(addDays(dashboardFilters.to,1)));
     const step=30*minute,blocks=(upper-lower)/step,byProctor=Map.groupBy(assignments,a=>a.proctor_id);
     const rows=proctors.filter(p=>p.active||byProctor.has(p.id));
-    const conflict=conflictIDs(assignments);
+    const conflict=conflictIDs(data.assignments);
     const colors=new Map(customers.map((p,i)=>[p.id,chartColors[i%chartColors.length]]));
     const slotMap=new Map(slots.map(slot=>[slot.id,slot]));
     const positions=row=>({first:Math.max(0,(Date.parse(row.slot_start)-lower)/step),last:Math.min(blocks,(Date.parse(row.slot_end)-lower)/step)});
@@ -297,15 +310,34 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
   loadDashboard=()=>{
     const pane=root.querySelector('#ppResults');
     if(!pane)return;
-    const slots=data.requirements.filter(row=>!dashboardFilters.customer||row.customer_id===dashboardFilters.customer);
+    const slots=data.requirements.filter(row=>matchesCustomer(row,dashboardFilters.customer));
     const slotMap=new Map(slots.map(row=>[row.id,row]));
     const assignments=data.assignments.filter(a=>slotMap.has(a.requirement_id));
     const people=byRequirement(assignments),required=slots.reduce((n,row)=>n+row.proctors_required,0);
     const gap=slots.reduce((n,row)=>n+Math.max(0,row.proctors_required-(people.get(row.id)||[]).length),0);
     const loginCount=assignments.filter(a=>a.logged_in).length;
-    const cards=[['Required',required],['Assigned',assignments.length],['Gap',gap],['Fill rate',required?Math.round((required-gap)/required*100)+'%':'—'],
-      ['Vendor seats',assignments.filter(a=>proctor(a.proctor_id)?.type==='vendor').length],['Logged-in rate',assignments.length?Math.round(loginCount/assignments.length*100)+'%':'—'],
-      ['Active overlaps',conflictIDs(assignments).size],['Pending vendor shares',slots.filter(r=>r.vendor_share_status==='pending').length]];
+    const conflicts=conflictIDs(data.assignments);
+    const overlaps=assignments.filter(a=>conflicts.has(a.id));
+    const shortages=slots.filter(row=>staffing(row,people.get(row.id)||[]).gap>0);
+    const pending=slots.filter(r=>r.vendor_share_status==='pending');
+    const vendorSeats=assignments.filter(a=>proctor(a.proctor_id)?.type==='vendor');
+    const cards=[
+      ['required','Required',required,slots],['assigned','Assigned',assignments.length,assignments],
+      ['gap','Gap',gap,shortages],['fill','Fill rate',required?Math.round((required-gap)/required*100)+'%':'—',slots],
+      ['vendors','Vendor seats',vendorSeats.length,vendorSeats],
+      ['login','Logged-in rate',assignments.length?Math.round(loginCount/assignments.length*100)+'%':'—',assignments],
+      ['overlaps','Active overlaps',overlaps.length,overlaps],['pending','Pending vendor shares',pending.length,pending],
+    ];
+    const selected=cards.find(([key])=>key===drill);
+    const drilldown=selected?`<section class="pp-chart" id="ppDashboardDetails"><div class="section-heading"><h3>${esc(selected[1])} details</h3>${button('Close details','close-drill')}</div>
+      ${selected[3].length?`<div class="scroll"><table class="activity"><thead><tr><th>Customer</th><th>Slot (IST)</th><th>Details</th><th></th></tr></thead><tbody>
+      ${selected[3].map(entry=>{
+        const slot=entry.requirement_id?slotById(entry.requirement_id):entry;
+        const detail=entry.proctor_id?[proctor(entry.proctor_id)?.name,entry.logged_in?'Logged in':'Not logged in'].filter(Boolean).join(' · '):
+          `${slot.proctors_required} required · ${(people.get(slot.id)||[]).length} assigned · ${statuses[slot.vendor_share_status]||statuses.pending}`;
+        return `<tr><td>${esc(customerName(slot))}</td><td>${esc(dateLabel(slot.slot_start)+' '+slotLabel(slot))}</td><td>${esc(detail)}</td>
+        <td>${button(entry.proctor_id?'View assignment':'Open slot',entry.proctor_id?'open-assignment':'open-slot',entry.id)}</td></tr>`;
+      }).join('')}</tbody></table></div>`:loadingState(drill==='overlaps'?'No overlapping assignments in this range.':'No matching entries in this range.')}</section>`:'';
     const byCustomer=[...Map.groupBy(slots,row=>row.customer_id)].map(([id,rows])=>[customer(id)?.name||'Customer',rows.reduce((n,r)=>n+r.proctors_required,0),rows.reduce((n,r)=>n+(people.get(r.id)||[]).length,0)]);
     const demand=Array.from({length:24},(_,hour)=>[String(hour).padStart(2,'0')+':00',0]);
     const lower=Date.parse(dayStart(dashboardFilters.from)),upper=Date.parse(dayStart(addDays(dashboardFilters.to,1)));
@@ -329,8 +361,8 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
       if(start<=now&&end>now)current.filter(a=>!a.logged_in).forEach(a=>entries.push([row,`${proctor(a.proctor_id)?.name||'Proctor'} · Not logged in`]));
       return entries;
     });
-    pane.innerHTML=`<div class="pp-kpis">${cards.map(([label,value])=>`<div class="stat"><strong>${value}</strong>${label}</div>`).join('')}</div>
-      ${timeline(slots,assignments)}
+    pane.innerHTML=`<div class="pp-kpis">${cards.map(([key,label,value])=>`<button type="button" class="stat pp-kpi" data-pp-action="drill" data-id="${key}" aria-pressed="${key===drill}"><strong>${esc(value)}</strong>${esc(label)}</button>`).join('')}</div>
+      ${drilldown}${timeline(slots,assignments)}
       <div class="pp-charts">
       <section class="pp-chart"><h3>Required vs assigned by customer</h3>${byCustomer.map(([name,req,got])=>`<h4>${esc(name)}</h4>${bar('Required',req,maxCustomer)}${bar('Assigned',got,maxCustomer,'#138162')}`).join('')||loadingState('No requirements.')}</section>
       <section class="pp-chart"><h3>Demand by hour (IST)</h3>${demand.map(([hour,value])=>bar(hour,value,maxDemand,'#236bc7',String(+value.toFixed(1)))).join('')}</section>
@@ -340,25 +372,107 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
 
   function renderSettings(){
     const listing=(rows,action,description)=>rows.map(row=>`<div class="pp-setting"><div><strong>${esc(row.name)}</strong>
-      <small>${esc(description(row))} · ${row.active?'Active':'Inactive'}</small></div>${button('Edit',action,row.id)}</div>`).join('');
-    root.innerHTML=`<div class="pp-settings settings-grid"><section class="panel"><div class="section-heading"><h2>Customers</h2>${button('Add customer','new-customer')}</div>
-      ${listing(customers,'edit-customer',row=>row.default_duration_minutes+' min default')}</section>
-      <section class="panel"><div class="section-heading"><h2>Proctors</h2>${button('Add proctor','new-proctor')}</div>
-      ${listing(proctors,'edit-proctor',row=>[row.type,row.vendor_name,row.email].filter(Boolean).join(' · '))}</section>
+      <small>${esc(description(row))} · ${row.active?'Active':'Inactive'}</small></div>${action?button('Edit',action,row.id):''}</div>`).join('');
+    root.innerHTML=`<div class="pp-settings settings-grid">
+      <section class="panel"><h2>Customer Directory</h2><p class="hint">Shared with MS Tracker and Reporting Tracker.</p>
+      <div class="pp-directory-list">${directory.map(row=>`<div class="pp-setting">${esc(row.name)}</div>`).join('')}</div></section>
+      <section class="panel"><div class="section-heading"><h2>Proctor Directory</h2>${button('Add proctor','new-proctor')}</div>
+      <div class="pp-directory-list">${listing(proctors,'edit-proctor',row=>[row.email||'Email required',vendorById(row.vendor_id)?.name||row.type].join(' · '))}</div></section>
+      <section class="panel"><div class="section-heading"><h2>Vendor Directory</h2>${canManageVendors?button('Add vendor','new-vendor'):''}</div>
+      <div class="pp-directory-list">${listing(vendors,canManageVendors?'edit-vendor':'',row=>row.emails.join(', '))||loadingState('No vendors added yet.')}</div></section>
       <section class="panel"><h2>Alerts</h2><form data-pp-form="save-settings">
       ${input('Login alert delay (minutes)','login_alert_minutes',settings.login_alert_minutes,'type="number" min="0" max="1440" required')}
       ${input('Short and unshared warning window (minutes)','short_warning_minutes',settings.short_warning_minutes,'type="number" min="0" max="1440" required')}
       <button>Save settings</button></form></section></div>`;
   }
+  function proctorFields(row={}){
+    return input('Proctor name','name',row.name,'required maxlength="120"')+
+      input('Email','email',row.email,'required type="email" maxlength="254" list="ppProctorEmails"')+
+      select('Type','type',[['internal','Internal'],['vendor','Vendor']],row.type||'internal')+
+      select('Vendor','vendor_id',vendorOptions(row.vendor_id),row.vendor_id);
+  }
   function editCatalog(type,row={}){
-    const fields=type==='customer'?input('Default duration (minutes)','default_duration_minutes',row.default_duration_minutes??60,'type="number" min="1" max="1440" required'):
-      input('Email','email',row.email,'type="email" maxlength="254"')+select('Type','type',[['internal','Internal'],['vendor','Vendor']],row.type||'internal')+
-      input('Vendor name','vendor_name',row.vendor_name,'maxlength="120"');
-    openDialog((row.id?'Edit ':'Add ')+type,`<form data-pp-form="save-${type}" data-id="${esc(row.id)}">${input('Name','name',row.name,'required maxlength="120"')}
-      ${fields}<label class="pp-login"><input name="active" type="checkbox" ${row.active!==false?'checked':''}> Active</label><div class="form-actions"><button>Save</button></div></form>`);
+    const fields=type==='vendor'?input('Vendor name','name',row.name,'required maxlength="120"')+
+      input('Email addresses (comma separated)','emails',row.emails?.join(', '),'required type="email" multiple'):proctorFields(row);
+    openDialog((row.id?'Edit ':'Add ')+type,`<form data-pp-form="save-${type}" data-id="${esc(row.id)}">${fields}
+      <label class="pp-login"><input name="active" type="checkbox" ${row.active!==false?'checked':''}> Active</label><div class="form-actions"><button>Save</button></div></form>`);
+  }
+  const allocationStatus=row=>!row.shared_at?'pending':row.received===row.seats?'received':row.received?'partially_received':'shared';
+  const emailFor=(slot,vendor,seats,customerLabel=customerName(slot))=>vendorEmail({slot,vendor,seats,customer:customerLabel});
+  function renderVendorAllocations(row){
+    const total=allocations.reduce((count,a)=>count+a.seats,0),remaining=row.proctors_required-total;
+    const partnerOptions=[['','Choose a vendor'],...vendors.filter(v=>v.active&&!allocations.some(a=>a.vendor_id===v.id)).map(v=>[v.id,v.name])];
+    return `<section class="panel pp-detail-panel"><div class="section-heading"><h2>Vendor allocations</h2>
+      <span class="pp-chip pp-full">${esc(statuses[row.vendor_share_status]||statuses.pending)}</span></div>
+      <p>${total} of ${row.proctors_required} required seats allocated to vendors · ${remaining} unallocated</p>
+      ${remaining>0&&partnerOptions.length>1?`<form class="pp-actions pp-allocation-form" data-pp-form="allocate-vendor" data-id="${row.id}">
+      ${select('Vendor','vendor_id',partnerOptions,'','required')}${input('Seats','count',1,`type="number" min="1" max="${remaining}" required`)}
+      <button>Allocate</button></form>`:''}
+      ${vendors.length?'':loadingState('Add a vendor in Settings to start allocating seats.')}
+      ${allocations.map(a=>{
+        const partner=vendorById(a.vendor_id),status=allocationStatus(a);
+        return `<article class="pp-allocation"><div class="section-heading"><h3>${esc(partner?.name||'Vendor')}</h3><span class="pp-chip pp-short">${statuses[status]}</span></div>
+          <p>${a.received} of ${a.seats} seats received</p>
+          ${a.shared_at?`<p class="hint">Last draft opened by ${esc(a.shared_by_name)} · ${esc(dateLabel(a.shared_at)+' '+hhmm(a.shared_at))} IST</p>`:''}
+          ${status==='pending'?`<form class="pp-actions pp-allocation-form" data-pp-form="edit-allocation" data-id="${a.id}">
+          ${input('Seats','count',a.seats,`type="number" min="1" max="${remaining+a.seats}" required`)}
+          <button class="secondary">Update seats</button>${button('Remove','remove-allocation',a.id)}</form>`:
+          `<form class="pp-actions pp-allocation-form" data-pp-form="receive-vendor" data-id="${a.id}">
+          ${input('Seats received','count',a.received,`type="number" min="0" max="${a.seats}" required`)}<button class="secondary">Record received</button></form>`}
+          <div class="pp-actions">${partner?.active?button('Open email draft','vendor-draft',a.id,''):''}${partner?button('Copy email template','vendor-copy',a.id):''}</div>
+        </article>`;
+      }).join('')}
+      ${drafts.length?`<details><summary>Email draft history</summary><ul>${drafts.map(d=>`<li>${esc(d.actor_name)} · ${esc(dateLabel(d.opened_at)+' '+hhmm(d.opened_at))} IST · ${d.seats} seats · ${esc(d.recipients.join(', '))}</li>`).join('')}</ul></details>`:''}
+      <p class="hint">Opening a draft records the click and marks the allocation Shared. Send the message from your mail app.</p></section>`;
+  }
+  function renderDetail(){
+    const row=slotById(detailId);
+    if(!row){root.innerHTML=`<div class="panel">${button('Back to '+(tab==='dashboard'?'Dashboard':'slots'),'close-slot')}${loadingState('This slot is no longer available.')}</div>`;return;}
+    const assignments=data.assignments.filter(a=>a.requirement_id===row.id);
+    const {gap,filled,vendor}=staffing(row,assignments);
+    root.innerHTML=`<div class="pp-slot-page"><div class="pp-actions">${button(tab==='dashboard'?'Back to Dashboard':tab==='entries'?'Back to Data entries':'Back to slots','close-slot')}</div>
+      <section class="panel pp-detail-heading"><div class="section-heading"><div><h2>${esc(customerName(row))}</h2>
+      <p>${esc(dateLabel(row.slot_start)+' · '+slotLabel(row))} IST · ${row.duration_minutes} min</p></div>
+      <div class="pp-actions">${button('Edit slot','edit-requirement',row.id)}${button('Delete slot','delete-requirement',row.id,'danger')}</div></div>
+      <div class="pp-actions"><span class="pp-chip pp-full">${row.proctors_required} required</span><span class="pp-chip pp-full">${filled} assigned · ${filled-vendor} internal · ${vendor} vendor</span>
+      <span class="pp-chip ${gap>0?'pp-short':'pp-full'}">${gap>0?gap+' short':gap<0?-gap+' over':'Fully staffed'}</span></div>
+      ${row.remarks?`<p class="hint">${esc(row.remarks)}</p>`:''}</section>
+      <section class="panel pp-detail-panel"><div class="section-heading"><h2>Assigned proctors</h2>${button('Add by email','new-slot-proctor',row.id)}</div>
+      <div class="pp-assigned-list">${assignments.map(a=>assignmentRow(a,row)).join('')||loadingState('No proctors assigned yet.')}</div>
+      </section>
+      <div class="pp-detail-tools"><section class="panel pp-detail-panel"><h2>Add proctors</h2>${assignmentPicker(row)}
+      <details class="pp-bulk"><summary>Upload proctors CSV</summary><form data-pp-form="proctors-preview" data-id="${row.id}">
+      <label class="field">Proctors CSV<input type="file" name="file" accept=".csv,text/csv" required></label>
+      <p class="hint">Use existing proctor emails or provide a name and type for new proctors. Vendor proctors need a vendor from Settings.</p>
+      <div class="pp-actions"><button>Preview CSV</button>${button('Download template','proctors-template')}</div>
+      </form><div id="ppProctorPreview"></div></details></section>
+      ${renderVendorAllocations(row)}</div></div>`;
+    tick();
+    if(focusAssignment){
+      const target=document.getElementById('pp-assignment-'+focusAssignment);
+      if(target){target.classList.add('pp-focused-assignment');target.scrollIntoView({block:'nearest'});}
+      focusAssignment='';
+    }
+  }
+  let focusAssignment='';
+  async function refreshDetail(request,id){
+    const [row,people,shares]=await Promise.all([
+      result(table('requirements').select('*').eq('id',id).maybeSingle()),
+      pages(()=>table('assignments').select('*').eq('requirement_id',id).order('id')),
+      pages(()=>table('vendor_allocations').select('*').eq('requirement_id',id).order('created_at').order('id')),
+    ]);
+    const [overlapping,log]=await Promise.all([
+      row?availability(row):new Map(),
+      shares.length?result(table('vendor_drafts').select('*').in('allocation_id',shares.map(share=>share.id)).order('opened_at',{ascending:false}).limit(50)):[],
+    ]);
+    if(request!==loadNumber||detailId!==id||!visible()||!planner())return;
+    data={requirements:row?[row]:[],assignments:people};
+    allocations=shares;drafts=log;busy=overlapping;
+    renderDetail();
   }
   async function refresh(){
     const request=++loadNumber,currentTab=tab;
+    if(detailId&&planner()){await refreshDetail(request,detailId);await refreshAlerts();return;}
     if(currentTab==='settings'){
       if(visible())renderSettings();
       await refreshAlerts();
@@ -368,10 +482,8 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
     const next=await schedule(range.from,range.to);
     if(request!==loadNumber||tab!==currentTab||!getGrant()||!visible())return;
     data=next;
-    if(currentTab==='work'){
-      renderSlots();
-      await Promise.all(next.requirements.filter(row=>planner()&&expanded.has(row.id)).map(row=>loadPicker(row)));
-    }else if(currentTab==='entries')renderHistory();
+    if(currentTab==='work')renderSlots();
+    else if(currentTab==='entries')renderHistory();
     else loadDashboard();
     await refreshAlerts(currentTab==='work'&&workDay===dayOf()?next:undefined);
   }
@@ -379,14 +491,15 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
   async function showTab(next){
     if(!getGrant())return;
     tab=planner()?next:'work';
+    detailId='';
     for(const b of nav.querySelectorAll('[data-pp-tab]')){
       b.hidden=!planner()&&b.dataset.ppTab!=='work';
       const active=b.dataset.ppTab===tab;
       b.classList.toggle('active',active);
       if(active)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');
     }
-    if(!catalogReady){
-      root.innerHTML=loadingState('Loading Proctor Planner…');
+    if(!catalogReady||planner()&&['work','settings'].includes(tab)){
+      if(!catalogReady)root.innerHTML=loadingState('Loading Proctor Planner…');
       await catalog();
       if(!getGrant()||!visible())return;
     }
@@ -397,35 +510,14 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
     await refresh();
   }
 
-  const pendingPickers=new Map();
-  async function loadPicker(row){
-    if(busyBySlot.has(row.id)||pendingPickers.has(row.id))return;
-    const request=loadNumber,loading=availability(row);
-    pendingPickers.set(row.id,loading);
-    try{
-      const busy=await loading;
-      if(request!==loadNumber||!visible()||tab!=='work')return;
-      busyBySlot.set(row.id,busy);
-      const picker=root.querySelector(`[data-pp-picker="${row.id}"]`);
-      if(picker)picker.innerHTML=assignmentPicker(row);
-    }catch(error){
-      if(request!==loadNumber)return;
-      const picker=root.querySelector(`[data-pp-picker="${row.id}"]`);
-      if(picker)picker.innerHTML=loadingState(error.message);
-    }finally{
-      if(pendingPickers.get(row.id)===loading)pendingPickers.delete(row.id);
-    }
-  }
-
   function requirementValues(values){
     return {customer_id:values.customer_id,slot_start:parseIST(values.date+'T'+values.time),
       duration_minutes:Number(values.duration_minutes),proctors_required:Number(values.proctors_required),
-      vendor_share_status:values.vendor_share_status,remarks:String(values.remarks||'').trim()};
+      remarks:String(values.remarks||'').trim()};
   }
   async function saveRequirements(rows,existingId){
     try{
-      if(existingId)await result(table('requirements').update(rows[0]).eq('id',existingId));
-      else await result(table('requirements').insert(rows));
+      await rpc('save_slot_rows',{p_rows:existingId?[{...rows[0],id:existingId}]:rows});
     }catch(error){
       if(error.code==='23P01'&&existingId){
         const row=rows[0],window={...row,slot_end:new Date(Date.parse(row.slot_start)+row.duration_minutes*minute).toISOString()};
@@ -493,12 +585,7 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
       library.writeFileXLSX(book,fileName+'.xlsx');
       return;
     }
-    const file=new Blob(['\uFEFF',rows.map(row=>row.map(csvCell).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'});
-    const link=document.createElement('a');
-    link.href=URL.createObjectURL(file);
-    link.download=fileName+'.csv';
-    link.click();
-    setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+    downloadCsv(rows,fileName);
   }
   function openImport(){
     openDialog('Import '+historyType,`<form data-pp-form="import-preview" data-id="${historyType}">
@@ -525,13 +612,13 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
       const remarks=String(value[columns[type].length-1]||'');
       if(remarks.length>2000)fail('Remarks must be 2,000 characters or fewer.');
       if(type==='requirements'){
-        const client=customers.find(row=>row.name.trim().toLowerCase()===value[1]?.trim().toLowerCase());
+        const client=directory.find(row=>directoryKey(row.name)===directoryKey(value[1]))||customers.find(row=>directoryKey(row.name)===directoryKey(value[1]));
         if(!client)fail('Choose an existing customer name.');
         let start;
         try{start=parseIST(value[2]);}catch{fail('Use YYYY-MM-DD HH:MM for the IST start.');}
-        const duration=Number(value[3]),required=Number(value[4]),status=value[5]?.trim().toLowerCase()||'not_needed';
-        if(!Number.isInteger(duration)||duration<1||duration>1440||!Number.isInteger(required)||required<1||required>10000||!Object.hasOwn(statuses,status))fail('Check the duration, proctor count, and vendor status.');
-        return {id,customer_id:client.id,slot_start:start,duration_minutes:duration,proctors_required:required,vendor_share_status:status,remarks};
+        const duration=Number(value[3]),required=Number(value[4]);
+        if(!Number.isInteger(duration)||duration<1||duration>1440||!Number.isInteger(required)||required<1||required>10000)fail('Check the duration and proctor count.');
+        return {id,customer_id:client.id,slot_start:start,duration_minutes:duration,proctors_required:required,remarks};
       }
       const requirement=value[1]?.trim(),proctorId=value[4]?.trim(),name=value[5]?.trim().toLowerCase();
       const people=proctors.filter(row=>proctorId?row.id===proctorId:row.name.trim().toLowerCase()===name);
@@ -542,7 +629,33 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
     });
   }
 
-  let bulkRows=[],importPreview=null;
+  let bulkRows=[],importPreview=null,proctorPreview=[];
+  function downloadCsv(rows,name){
+    const file=new Blob(['\uFEFF',rows.map(row=>row.map(csvCell).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'});
+    const link=document.createElement('a');
+    link.href=URL.createObjectURL(file);link.download=name+'.csv';link.click();
+    setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+  }
+  function parseProctor(email,name,type,vendorName,index=0){
+    const key=directoryKey(email),prefix=index?'Row '+index+' · ':'';
+    if(!emailValid(key))throw Error(prefix+'Enter a valid proctor email.');
+    const existing=proctors.find(p=>p.email===key);
+    if(existing)return {email:key,name:existing.name};
+    if(!name||name.trim().length>120||!['internal','vendor'].includes(type))throw Error(prefix+'Enter a name and Internal or Vendor type.');
+    const designated=vendors.find(v=>v.active&&(v.id===vendorName||directoryKey(v.name)===directoryKey(vendorName)));
+    if(type==='vendor'&&!designated)throw Error(prefix+'Choose an active vendor from the directory.');
+    return {email:key,name:name.trim(),type,vendor_id:type==='vendor'?designated.id:null};
+  }
+  async function assignEmails(rows){
+    if(!rows.length)throw Error('Select at least one proctor.');
+    if(new Set(rows.map(row=>row.email)).size!==rows.length)throw Error('Each proctor email must appear only once.');
+    await rpc('assign_email_rows',{p_requirement:detailId,p_rows:rows});
+    await catalog();
+    toast(rows.length===1?'Proctor assigned.':rows.length+' proctors assigned.');
+  }
+  function vendorAction(vendor,action,count){
+    return rpc('change_vendor_allocation',{p_requirement:detailId,p_vendor:vendor,p_action:action,p_count:count??null});
+  }
   const onClick=async e=>{
     const control=e.target.closest('[data-pp-action]');
     if(!control||!planner()||control.disabled)return;
@@ -550,8 +663,27 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
     control.disabled=true;
     try{
       switch(action){
-        case 'new-customer':editCatalog('customer');return;
-        case 'edit-customer':editCatalog('customer',customer(id));return;
+        case 'new-vendor':if(canManageVendors)editCatalog('vendor');return;
+        case 'edit-vendor':if(canManageVendors)editCatalog('vendor',vendorById(id));return;
+        case 'requirements-template':downloadCsv([requirementColumns],'worklog-requirements-template');return;
+        case 'proctors-template':downloadCsv([proctorColumns],'worklog-proctors-template');return;
+        case 'drill':drill=id;loadDashboard();document.getElementById('ppDashboardDetails')?.scrollIntoView({block:'nearest'});return;
+        case 'close-drill':drill='';loadDashboard();return;
+        case 'open-slot':
+        case 'open-assignment':{
+          const assignment=action==='open-assignment'?data.assignments.find(a=>a.id===id):null;
+          detailId=assignment?.requirement_id||id;focusAssignment=assignment?.id||'';
+          root.innerHTML=loadingState('Loading slot…');
+          await refresh();return;
+        }
+        case 'close-slot':await showTab(tab);return;
+        case 'new-slot-proctor':
+          openDialog('Assign a proctor by email',`<form data-pp-form="assign-email" data-id="${id}">
+            ${proctorFields()}<datalist id="ppProctorEmails">${proctors.filter(p=>p.active&&p.email).map(p=>`<option value="${esc(p.email)}">${esc(p.name)}</option>`).join('')}</datalist>
+            <p class="hint">The name and type are needed only when this email is new to the directory.</p>
+            <button>Assign proctor</button></form>`);
+          dialogBody.querySelector('[name="name"]').required=false;
+          return;
         case 'new-proctor':editCatalog('proctor');return;
         case 'edit-proctor':editCatalog('proctor',proctor(id));return;
         case 'edit-requirement':{
@@ -560,34 +692,44 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
           return;
         }
         case 'delete-requirement':
-          if(!confirm('Delete this requirement and its assignments?'))return;
+          if(!confirm('Delete this slot, its assignments, and its vendor allocation history?'))return;
           await result(table('requirements').delete().eq('id',id));
+          if(detailId===id){await showTab(tab);return;}
           break;
         case 'remove-assignment':
           if(!confirm('Remove this assignment?'))return;
           await result(table('assignments').delete().eq('id',id));
           break;
-        case 'mark-shared':
-        case 'mark-received':
-          await result(table('requirements').update({vendor_share_status:action==='mark-shared'?'shared':'received'}).eq('id',id));
-          break;
-        case 'copy-vendor':{
-          const people=byRequirement(data.assignments);
-          const rows=data.requirements.flatMap(row=>{
-            const {gap}=staffing(row,people.get(row.id)||[]);
-            return gap>0?[`${customerName(row)} · ${dateLabel(row.slot_start)} · ${slotLabel(row)} IST · ${row.duration_minutes} min · ${gap} proctor${gap===1?'':'s'} needed`]:[];
-          });
-          if(!rows.length){toast('No short slots to copy.');return;}
-          await navigator.clipboard.writeText(rows.join('\n'));
-          toast('Vendor requirements copied.');return;
+        case 'vendor-copy':
+        case 'vendor-draft':
+        case 'remove-allocation':{
+          const allocation=allocations.find(a=>a.id===id),slot=slotById(detailId);
+          if(!allocation||!slot)return;
+          const partner=vendorById(allocation.vendor_id);
+          if(action==='remove-allocation'){await vendorAction(allocation.vendor_id,'remove');break;}
+          if(action==='vendor-copy'){
+            const {subject,body}=emailFor(slot,partner.name,allocation.seats);
+            await navigator.clipboard.writeText(`To: ${partner.emails.join(', ')}\r\nCC: managedservices@talview.com\r\nSubject: ${subject}\r\n\r\n${body}`);
+            toast('Vendor email template copied.');return;
+          }
+          const saved=await vendorAction(allocation.vendor_id,'draft');
+          window.location.href=vendorMailto(saved.emails,emailFor(slot,saved.vendor,saved.seats));
+          toast('Draft opened and share recorded.');break;
         }
-        case 'bulk-save':
+        case 'bulk-save':{
           if(!bulkRows.length)return;
           await saveRequirements(bulkRows);
+          const dates=[...new Set(bulkRows.map(row=>dayOf(Date.parse(row.slot_start))))].sort();
+          workDay=dates.includes(workDay)?workDay:dates[0];
+          toast(`${bulkRows.length} requirements saved.`);
           bulkRows=[];
-          root.querySelector('[name="lines"]').value='';
-          root.querySelector('#ppBulkPreview').replaceChildren();
-          toast('Requirements saved.');
+          await catalog();
+          await showTab('work');return;
+        }
+        case 'proctors-save':
+          if(!proctorPreview.length)return;
+          await assignEmails(proctorPreview);
+          proctorPreview=[];
           break;
         case 'history-page':historyPage+=Number(id);renderHistory();return;
         case 'show-history':historyType=id;historyPage=0;renderReport(false);renderHistory();return;
@@ -597,7 +739,10 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
         case 'open-import':importPreview=null;openImport();return;
         case 'import-save':
           if(!importPreview)return;
-          try{await result(table(importPreview.type).upsert(importPreview.rows,{onConflict:'id'}));}
+          try{
+            if(importPreview.type==='requirements'){await saveRequirements(importPreview.rows);await catalog();}
+            else await result(table('assignments').upsert(importPreview.rows,{onConflict:'id'}));
+          }
           catch(error){
             if(error.code==='23P01')throw Error('The import has overlapping proctor assignments. No rows were imported.');
             throw error;
@@ -608,7 +753,6 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
           break;
         default:return;
       }
-      busyBySlot.clear();pendingPickers.clear();
       await refresh();
     }catch(error){reportError(error);}
     finally{control.disabled=false;}
@@ -619,59 +763,82 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
     if(!action)return;
     e.preventDefault();
     if(!planner())return;
+    const feedback=dialogBody.querySelector('[data-pp-dialog-error]');
+    if(feedback)feedback.hidden=true;
     const submitter=e.submitter||form.querySelector('button[type="submit"],button:not([type])');
     if(submitter?.disabled)return;
     if(submitter)submitter.disabled=true;
     const v=formValues(form),id=form.dataset.id;
     try{
       switch(action){
-        case 'create-requirement':
         case 'edit-requirement':
           await saveRequirements([requirementValues(v)],id);
           if(dialog.open)dialog.close();
-          if(action==='create-requirement'){
-            workDay=v.date;
-            root.querySelector('#ppWorkDate').value=workDay;
-            form.elements.remarks.value='';
-          }
+          await catalog();
           toast('Requirement saved.');break;
-        case 'bulk-preview':{
-          const client=customer(v.customer_id);
-          if(!client?.active)throw Error('Choose an active customer.');
-          bulkRows=parsePaste(v.lines).map(row=>({...row,customer_id:client.id,duration_minutes:client.default_duration_minutes}));
-          root.querySelector('#ppBulkPreview').innerHTML=`<div class="pp-preview scroll"><ul>${bulkRows.map(row=>`<li>${esc(dateLabel(row.slot_start))} · ${esc(hhmm(row.slot_start))} IST · ${row.proctors_required} required</li>`).join('')}</ul></div>${button(`Save ${bulkRows.length} requirements`,'bulk-save','','')}`;
+        case 'requirements-preview':{
+          bulkRows=[];
+          const target=root.querySelector('#ppBulkPreview');
+          target.replaceChildren();
+          const rows=await readPlannerCsv(v.file,requirementColumns);
+          bulkRows=rows.map(([name,start,duration,count,remarks=''],index)=>{
+            const client=directory.find(row=>directoryKey(row.name)===directoryKey(name));
+            if(!client)throw Error('Row '+(index+2)+' · Customer must exist in the shared directory.');
+            let slotStart;
+            try{slotStart=parseIST(start);}catch{throw Error('Row '+(index+2)+' · Use YYYY-MM-DD HH:MM in IST.');}
+            const minutes=Number(duration||client.default_duration_minutes),seats=Number(count);
+            if(!Number.isInteger(minutes)||minutes<1||minutes>1440||!Number.isInteger(seats)||seats<1||seats>10000||remarks.length>2000)
+              throw Error('Row '+(index+2)+' · Check the duration, seat count, and remarks.');
+            return {id:crypto.randomUUID(),customer_id:client.id,slot_start:slotStart,duration_minutes:minutes,proctors_required:seats,remarks};
+          });
+          target.innerHTML=`<div class="pp-preview scroll"><ul>${bulkRows.map(row=>`<li>${esc(directory.find(c=>c.id===row.customer_id)?.name)} · ${esc(dateLabel(row.slot_start)+' '+hhmm(row.slot_start))} IST · ${row.proctors_required} seats</li>`).join('')}</ul></div>${button(`Save ${bulkRows.length} requirements`,'bulk-save','','')}`;
           return;
         }
-        case 'assign':await saveAssignment({requirement_id:id,proctor_id:v.proctor_id});break;
+        case 'proctors-preview':{
+          const target=root.querySelector('#ppProctorPreview');
+          proctorPreview=[];
+          target.replaceChildren();
+          const rows=await readPlannerCsv(v.file,proctorColumns);
+          proctorPreview=rows.map(([email,name,type,vendor],i)=>parseProctor(email,name,directoryKey(type),vendor,i+2));
+          target.innerHTML=`<div class="pp-preview scroll"><ul>${proctorPreview.map(person=>`<li>${esc(person.name)} · ${esc(person.email)}</li>`).join('')}</ul></div>${button(`Assign ${proctorPreview.length} proctors`,'proctors-save','','')}`;
+          return;
+        }
+        case 'assign-many':await assignEmails(new FormData(form).getAll('email').map(email=>({email})));break;
+        case 'assign-email':
+          await assignEmails([parseProctor(v.email,v.name,v.type,v.vendor_id)]);
+          dialog.close();break;
+        case 'allocate-vendor':await vendorAction(v.vendor_id,'allocate',Number(v.count));break;
+        case 'edit-allocation':
+        case 'receive-vendor':{
+          const allocation=allocations.find(a=>a.id===id);
+          if(allocation)await vendorAction(allocation.vendor_id,action==='edit-allocation'?'allocate':'receive',Number(v.count));
+          break;
+        }
         case 'edit-assignment':{
           const row=data.assignments.find(a=>a.id===id);
           if(!row)throw Error('This assignment was removed. Refresh the page.');
           await saveAssignment({requirement_id:row.requirement_id,proctor_id:v.proctor_id,remarks:String(v.remarks||'').trim(),logged_in:v.logged_in==='on'},id);
           break;
         }
-        case 'dashboard-filter':validateDateRange(v,true);dashboardFilters=v;break;
+        case 'dashboard-filter':validateDateRange(v,true);dashboardFilters=v;drill='';break;
         case 'history-filter':validateDateRange(v,false);historyFilters=v;historyPage=0;break;
         case 'save-settings':
           await result(table('settings').update({login_alert_minutes:Number(v.login_alert_minutes),short_warning_minutes:Number(v.short_warning_minutes)}).eq('id',1));
           await catalog();
           toast('Settings saved.');break;
-        case 'save-customer':
+        case 'save-vendor':
         case 'save-proctor':{
-          const isCustomer=action==='save-customer',target=table(isCustomer?'customers':'proctors');
-          const values={name:v.name.trim(),active:v.active==='on',...(isCustomer?
-            {default_duration_minutes:Number(v.default_duration_minutes)}:{email:v.email.trim()||null,type:v.type,vendor_name:v.vendor_name.trim()||null})};
-          const saved=await result((id?target.update(values).eq('id',id):target.insert(values)).select('id').single());
+          const isVendor=action==='save-vendor';
+          if(isVendor&&!canManageVendors)throw Error('Tier 1 or Tier 2 access is required to manage vendors.');
+          if(!isVendor&&v.type==='vendor'&&!v.vendor_id)throw Error('Choose a vendor from the directory.');
+          const target=table(isVendor?'vendors':'proctors');
+          const values={name:v.name.trim(),active:v.active==='on',...(isVendor?
+            {emails:v.emails.split(',').map(email=>email.trim()).filter(Boolean)}:
+            {email:directoryKey(v.email),type:v.type,vendor_id:v.type==='vendor'?v.vendor_id:null})};
+          await result((id?target.update(values).eq('id',id):target.insert(values)).select('id').single());
           await catalog();
           dialog.close();
-          if(isCustomer&&tab==='work'){
-            const main=root.querySelector('#ppRequirementsForm');
-            for(const input of root.querySelectorAll('select[name="customer_id"]')){
-              const selected=input===main?.elements.customer_id&&values.active?saved.id:input.value;
-              input.replaceChildren(...customerOptions().map(([value,label])=>new Option(label,value,false,value===selected)));
-              input.dispatchEvent(new Event('change',{bubbles:true}));
-            }
-          }
-          toast(isCustomer?'Customer saved.':'Proctor saved.');break;
+          toast(isVendor?'Vendor saved.':'Proctor saved.');break;
         }
         case 'import-preview':{
           importPreview=null;
@@ -683,7 +850,6 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
         }
         default:return;
       }
-      busyBySlot.clear();pendingPickers.clear();
       await refresh();
     }catch(error){reportError(error);}
     finally{if(submitter)submitter.disabled=false;}
@@ -693,32 +859,21 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
   root.addEventListener('submit',onSubmit);
   dialogBody.addEventListener('click',onClick);
   dialogBody.addEventListener('submit',onSubmit);
-  root.addEventListener('toggle',event=>{
-    const {ppSlot:id}=event.target.dataset;
-    if(!id||!planner()||!visible()||tab!=='work')return;
-    if(event.target.open){
-      expanded.add(id);
-      const row=slotById(id);
-      if(row)loadPicker(row);
-    }else expanded.delete(id);
-  },true);
-  root.addEventListener('input',event=>{
-    const form=event.target.closest('[data-pp-form="bulk-preview"]');
-    if(!form)return;
-    bulkRows=[];
-    root.querySelector('#ppBulkPreview').replaceChildren();
-  });
   root.addEventListener('change',async event=>{
     const control=event.target;
     if(control.id==='ppWorkDate'&&control.value){
       workDay=control.value;
-      busyBySlot.clear();pendingPickers.clear();
       refresh().catch(reportError);
       return;
     }
-    if(control.name==='customer_id'&&control.form?.id==='ppRequirementsForm'){
-      const client=customer(control.value);
-      if(client)control.form.elements.duration_minutes.value=client.default_duration_minutes;
+    const kind=control.form?.dataset.ppForm;
+    if(control.name==='file'&&kind==='requirements-preview'){
+      bulkRows=[];
+      root.querySelector('#ppBulkPreview').replaceChildren();
+    }
+    if(control.name==='file'&&kind==='proctors-preview'){
+      proctorPreview=[];
+      root.querySelector('#ppProctorPreview').replaceChildren();
     }
     if(!control.dataset.ppLogin)return;
     control.disabled=true;

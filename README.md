@@ -24,9 +24,10 @@ python3 -m http.server 8080
 
 Enable **Proctor Planner** in a user's sidebar access under **Users → User creation**, then select **Planner** or **Proctor**. Planners manage requirements, assignments, and settings. Proctors see their own scheduled slots and can mark their own login. Match the proctor's email in Settings to their WorkLog account to link their schedule.
 
-- **Work** shows daily requirements and assignments, including slots that cross midnight. Bulk paste accepts lines such as `18 DEC 26 5:30 AM  2 Proctor required`. Set the customer and preview before saving.
-- **Dashboard** shows staffing, login rates, demand, utilisation, and coverage in 30-minute blocks. The Inbox shows overdue login alerts while the planner has WorkLog open.
+- **Work** provides a requirements CSV template and preview. Enter slot starts as `YYYY-MM-DD HH:MM` in IST, use customer names from the shared directory, and use one row per slot. Open a slot to assign several proctors from the directory, add someone by email, or upload the proctor CSV. Unknown emails are saved to the directory when their slot assignment succeeds.
+- **Dashboard** shows staffing, login rates, demand, utilisation, and coverage in 30-minute blocks. Select a count card to see its slots or assignments. The Inbox shows overdue login alerts while the planner has WorkLog open.
 - **Data entries** exports filtered requirements or assignments to CSV or Excel. Use that table's export as the template for imports of up to 500 rows. Leave the first ID column blank for new rows. Assignment imports reference an existing requirement ID. Timestamps for sharing, receiving, and marking login are recorded by the app when those statuses change.
-- **Settings** manages customers, proctors, and alert thresholds. The module starts with eight customers and ten internal proctors. A User Admin enables access per account.
+- **Settings** reads active customers from MS Tracker and Reporting Tracker and manages proctors and alert thresholds. Proctor emails are unique. Add emails to legacy proctors before assigning them. Tier 1 and Tier 2 Planners can manage vendor names and contact emails.
+- **Vendor allocations** lets Planners split a slot's required seats across vendors. Opening an email draft pre-fills the vendor contacts and copies Managed Services, logs the actor and time, and marks the allocation Shared. Send from the mail client and record the number of seats the vendor confirms to update receipt status.
 
 Slot dates and times in WorkLog and its exports are in IST. PostgreSQL rejects overlapping assignments and allows consecutive slots that share an endpoint. A private Realtime channel refreshes the planner after changes.
