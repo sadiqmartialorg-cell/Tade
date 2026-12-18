@@ -1,6 +1,6 @@
 import {statuses,minute,dayOf,addDays,dayStart,istInput,parseIST,hhmm,dateLabel,slotLabel,
   textEscape as esc,result,pages,byRequirement,conflictIDs,readPlannerCsv,readRequirementCsv,requirementColumns,proctorColumns,
-  directoryKey,emailValid,vendorEmail,vendorMailto} from './proctor-planner-data.js?v=requirement-date-time';
+  directoryKey,emailValid,vendorEmail,vendorMailto,mailShareProgress,loginStatus,loginMetrics} from './proctor-planner-data.js?v=planner-stages';
 
 const input=(label,name,value='',attrs='')=>`<label class="field">${label}<input name="${name}" value="${esc(value)}" ${attrs}></label>`;
 const select=(label,name,options,value='',attrs='')=>`<label class="field">${label}<select name="${name}" ${attrs}>${options.map(([key,text])=>`<option value="${esc(key)}"${String(value)===String(key)?' selected':''}>${esc(text)}</option>`).join('')}</select></label>`;
@@ -10,6 +10,12 @@ const statusOptions=Object.entries(statuses);
 const excelUrl='https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs';
 const chartColors=['#236bc7','#138162','#8854b3','#bd651f','#38629a','#bc4371','#4b7b2a','#765b42'];
 const chunks=(rows,size)=>Array.from({length:Math.ceil(rows.length/size)},(_,i)=>rows.slice(i*size,(i+1)*size));
+const pageNames={work:'Work',vendor:'Vendor sharing',scheduling:'Scheduling',login:'Login check',dashboard:'Dashboard',entries:'Data entries'};
+const mailLabels={pending:'Yet to share',partial:'Partially shared',shared:'Shared'};
+const checkLabels={logged:'Logged in',unlogged:'Not logged in',upcoming:'Upcoming'};
+const emptySchedule=()=>({requirements:[],assignments:[],mail:new Map()});
+const isQueue=page=>page==='vendor'||page==='scheduling';
+const isEditingInput=element=>element.matches('input:not([type="checkbox"]),select,textarea');
 
 export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
   const root=document.getElementById('ppContent'),nav=document.getElementById('proctorPlannerTabs');
@@ -17,10 +23,12 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
   const visible=()=>document.getElementById('proctorPlannerView').classList.contains('active');
   const planner=()=>getGrant()?.module_role==='planner';
   const firstDay=dayOf();
-  let workDay=firstDay,tab='work',data={requirements:[],assignments:[]},customers=[],proctors=[],directory=[],vendors=[];
+  let workDay=firstDay,tab='work',data=emptySchedule(),customers=[],proctors=[],directory=[],vendors=[];
   let detailId='',allocations=[],drafts=[],busy=new Map(),canManageVendors=false,drill='';
+  let returnTab='work',queueFilters={},queuePage=0,loginFilters=null,loginMode='all',loginPage=0;
+  const loginPending=new Set();
   let settings={login_alert_minutes:10,short_warning_minutes:180},catalogReady=false,channel=null,refreshTimer,clockTimer;
-  let loadNumber=0,authGeneration=0,alertDay='',alertRows=[],historyType='requirements',historyPage=0,historyFilters={};
+  let loadNumber=0,navigationNumber=0,authGeneration=0,alertDay='',alertRows=[],historyType='requirements',historyPage=0,historyFilters={};
   let dashboardFilters={from:firstDay,to:addDays(firstDay,1),customer:''};
   let loadDashboard=()=>{};
   const table=(key)=>supabase.from('pp_'+key);
@@ -31,6 +39,8 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
   const vendorById=id=>vendors.find(row=>row.id===id);
   const rpc=(name,args)=>result(supabase.rpc('pp_'+name,args));
   const slotById=id=>data.requirements.find(row=>row.id===id);
+  const mailFor=row=>mailShareProgress(row,data.mail.get(row.id)||[]);
+  const mailBadge=status=>`<span class="pp-chip ${status==='shared'?'pp-full':'pp-short'}">${mailLabels[status]}</span>`;
   const overlapsText=(person,slot)=>`⚠ ${proctor(person)?.name||'Proctor'} is already assigned to ${slot.customer||customerName(slot)} ${slotLabel(slot)} IST`;
   const customerOptions=(all=false,placeholder=all?'All customers':'Choose a customer')=>[['',placeholder],...directory.map(row=>[row.id,row.name]),
     ...(all?customers.filter(row=>!directory.some(c=>c.planner_id===row.id)).map(row=>[row.id,row.name]):[])];
@@ -66,16 +76,22 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
     catalogLoad=pending;
     return pending;
   }
-  async function schedule(from,to){
+  function schedule(from,to,withMail=false){
+    return scheduleWindow(from?dayStart(from):'',to?dayStart(addDays(to,1)):'',withMail);
+  }
+  async function scheduleWindow(start,end,withMail=false){
     const requirements=await pages(()=>{
       let query=table('requirements').select('*');
-      if(from)query=query.gt('slot_end',dayStart(from)).gte('slot_start',dayStart(addDays(from,-1)));
-      if(to)query=query.lt('slot_start',dayStart(addDays(to,1)));
+      if(start)query=query.gt('slot_end',start).gte('slot_start',new Date(Date.parse(start)-86400000).toISOString());
+      if(end)query=query.lt('slot_start',end);
       return query.order('slot_start').order('id');
     });
-    const assignments=(await Promise.all(chunks(requirements.map(row=>row.id),100)
-      .map(ids=>pages(()=>table('assignments').select('*').in('requirement_id',ids).order('slot_start').order('id'))))).flat();
-    return {requirements,assignments};
+    const batches=chunks(requirements.map(row=>row.id),100);
+    const [assignments,shares]=await Promise.all([
+      Promise.all(batches.map(ids=>pages(()=>table('assignments').select('*').in('requirement_id',ids).order('slot_start').order('id')))),
+      withMail?Promise.all(batches.map(ids=>pages(()=>table('vendor_allocations').select('id,requirement_id,seats,shared_at').in('requirement_id',ids).order('id')))):[],
+    ]);
+    return {requirements,assignments:assignments.flat(),mail:byRequirement(shares.flat())};
   }
   function openDialog(title,body){
     document.getElementById('ppDialogTitle').textContent=title;
@@ -112,19 +128,21 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
           tablesChanged.clear();
           try{
             if(catalogChanged)await catalog();
-            if(visible()&&(tab!=='settings'||!root.contains(document.activeElement)))await refresh();
+            const editing=root.contains(document.activeElement)&&isEditingInput(document.activeElement);
+            if(visible()&&!((detailId||tab==='settings')&&editing))await refresh();
             else await refreshAlerts();
           }catch(error){if(visible())reportError(error);}
         },250);
       }).subscribe();
   }
   function stopMonitoring(){
-    authGeneration++;catalogLoad=null;
+    authGeneration++;navigationNumber++;catalogLoad=null;
     if(channel){supabase.removeChannel(channel);channel=null;}
     clearInterval(clockTimer);clockTimer=null;
     clearTimeout(refreshTimer);tablesChanged.clear();catalogReady=false;loadNumber++;alertRows=[];alertDay='';
-    data={requirements:[],assignments:[]};customers=[];proctors=[];
+    data=emptySchedule();customers=[];proctors=[];
     detailId='';allocations=[];drafts=[];directory=[];vendors=[];busy.clear();canManageVendors=false;
+    queueFilters={};queuePage=0;loginFilters=null;loginMode='all';loginPage=0;loginPending.clear();
     bulkRows=[];proctorPreview=[];importPreview=null;
     if(dialog.open)dialog.close();
     root.replaceChildren();
@@ -137,6 +155,7 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
     if(!getGrant())return;
     alertList();
     if(planner()&&alertDay!==dayOf())refreshAlerts().catch(()=>{});
+    if(visible()&&tab==='login'&&loginFilters&&!loginPending.size)renderLoginResults(Date.now(),true);
     if(!visible()||tab!=='work'&&!detailId)return;
     for(const badge of root.querySelectorAll('[data-pp-login-start]'))badge.hidden=Date.now()<Date.parse(badge.dataset.ppLoginStart);
     for(const row of root.querySelectorAll('[data-pp-short-start]')){
@@ -180,9 +199,9 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
     const detail=planner()?[person?.email,vendorById(person?.vendor_id)?.name||person?.type].filter(Boolean).join(' · '):'';
     return `<div class="pp-assignment" id="pp-assignment-${esc(a.id)}"><div><strong>${esc(name)}</strong>${detail?` <small>${esc(detail)}</small>`:''}
       ${a.remarks?`<small class="pp-assignment-note">${esc(a.remarks)}</small>`:''}</div>
-      <label class="pp-login"><input type="checkbox" data-pp-login="${esc(a.id)}" ${a.logged_in?'checked':''}> Logged in</label>
-      ${a.logged_in?`<small>${esc(dateLabel(a.logged_in_at)+' '+hhmm(a.logged_in_at)+' IST')}</small>`:
-      `<span class="pp-chip pp-short" data-pp-login-start="${esc(row.slot_start)}" ${Date.now()<Date.parse(row.slot_start)?'hidden':''}>⚠ Not logged in</span>`}
+      ${planner()?'':`<label class="pp-login"><input type="checkbox" data-pp-login="${esc(a.id)}" ${a.logged_in?'checked':''}> Logged in</label>
+      ${a.logged_in&&a.logged_in_at?`<small>${esc(dateLabel(a.logged_in_at)+' '+hhmm(a.logged_in_at)+' IST')}</small>`:
+      `<span class="pp-chip pp-short" data-pp-login-start="${esc(row.slot_start)}" ${Date.now()<Date.parse(row.slot_start)?'hidden':''}>⚠ Not logged in</span>`}`}
       ${planner()?button('Remove','remove-assignment',a.id,'secondary'):''}</div>`;
   }
   function assignmentPicker(row){
@@ -216,16 +235,111 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
       ${slots.map(row=>{
         const people=assigned.get(row.id)||[];
         if(!planner())return `<article class="pp-my-slot"><strong>${esc(slotLabel(row,workDay))} IST</strong>${people.map(a=>assignmentRow(a,row)).join('')}</article>`;
-        const {gap,filled,vendor}=staffing(row,people);
-        const status=gap>0?`Short by ${gap}`:gap<0?`Over by ${-gap}`:'Fully staffed';
-        const warn=gap>0&&row.vendor_share_status==='pending';
+        const mail=mailFor(row);
+        const {gap,filled}=staffing(row,people);
+        const logged=people.filter(a=>a.logged_in).length;
+        const warn=gap>0&&mail.status!=='shared';
         return `<div class="pp-slot" ${warn?`data-pp-short-start="${esc(row.slot_start)}"`:''}>
           <div class="pp-slot-summary"><strong>${esc(slotLabel(row,workDay))} IST</strong>
-          <span>Required <b>${row.proctors_required}</b></span><span>Assigned <b>${filled}</b> <small>${filled-vendor} internal · ${vendor} vendor</small></span>
-          <span>${esc(statuses[row.vendor_share_status]||statuses.pending)}</span><span class="pp-chip ${gap>0?'pp-short':gap<0?'pp-over':'pp-full'}">${status}</span>
-          ${button('Open slot','open-slot',row.id)}</div></div>`;
+          <span><small>Vendor mail</small>${mailBadge(mail.status)}</span>
+          <span><small>Assigned</small><b>${filled}/${row.proctors_required}</b></span>
+          <span><small>Logged in</small><b>${logged}/${filled}</b></span>
+          ${button('View progress','open-slot',row.id)}</div></div>`;
       }).join('')}</section>`).join('');
     tick();
+  }
+
+  function pageControls(page,count){
+    const size=20,last=Math.max(0,Math.ceil(count/size)-1);
+    return '<div class="pp-actions pp-pages"><span>'+count+' '+(count===1?'slot':'slots')+
+      (last?' · Page '+(page+1)+' of '+(last+1):'')+'</span>'+
+      (page?button('Previous','stage-page',String(page-1)):'')+
+      (page<last?button('Next','stage-page',String(page+1)):'')+'</div>';
+  }
+  function renderQueue(){
+    const filters=queueFilters[tab]||{from:workDay,to:'',customer:''};
+    queueFilters[tab]=filters;
+    root.innerHTML=`<section class="panel pp-panel pp-workflow-list"><h2>${pageNames[tab]}</h2>
+      <form class="pp-filter" data-pp-form="queue-filter">
+      ${input('From date','from',filters.from,'type="date" required')}
+      ${input('To date','to',filters.to,'type="date"')}
+      ${select('Customer','customer',customerOptions(true),filters.customer)}
+      <button>Apply filters</button></form>
+      <div id="ppQueueResults">${loadingState('Loading slots…')}</div></section>`;
+  }
+  function renderQueueResults(){
+    const target=root.querySelector('#ppQueueResults');
+    if(!target)return;
+    const vendorView=tab==='vendor';
+    const queue=data.requirements.filter(row=>matchesCustomer(row,queueFilters[tab].customer));
+    const assigned=byRequirement(data.assignments);
+    queuePage=Math.min(queuePage,Math.max(0,Math.ceil(queue.length/20)-1));
+    target.innerHTML=queue.length?`<div class="scroll"><table class="activity pp-stage-table">
+      <thead><tr><th>Customer</th><th>Slot (IST)</th><th>Required seats</th>
+      <th>${vendorView?'Vendor seats allocated':'Proctors assigned'}</th><th>${vendorView?'Mail status':'Scheduling status'}</th><th>Action</th></tr></thead>
+      <tbody>${queue.slice(queuePage*20,queuePage*20+20).map(row=>{
+        const mail=mailFor(row);
+        const count=assigned.get(row.id)?.length||0;
+        const gap=row.proctors_required-count;
+        return `<tr><td>${esc(customerName(row))}</td><td>${esc(dateLabel(row.slot_start)+' · '+slotLabel(row))}</td>
+          <td>${row.proctors_required}</td><td>${vendorView?mail.allocated:count}</td>
+          <td>${vendorView?mailBadge(mail.status):`<span class="pp-chip ${gap>0?'pp-short':'pp-full'}">${gap>0?(count?`${gap} open`:'Unassigned'):gap===0?'Fully scheduled':`${-gap} over`}</span>`}</td>
+          <td>${button(vendorView?'Manage sharing':'Manage assignments',vendorView?'open-vendors':'open-scheduling',row.id)}</td></tr>`;
+      }).join('')}</tbody></table></div>${pageControls(queuePage,queue.length)}`:loadingState('No slots match these filters.');
+  }
+  function fromNow(customer=''){
+    return {live:true,from:istInput(new Date().toISOString()),to:'',customer};
+  }
+  function renderLogin(){
+    root.innerHTML=`<section class="panel pp-panel pp-workflow-list"><div class="section-heading">
+      <div><h2>Login check</h2><p class="hint" id="ppLoginWindow"></p></div><span id="ppLoginClock"></span></div>
+      <form class="pp-filter" data-pp-form="login-range">
+      ${input('From (IST)','from',loginFilters.from,'type="datetime-local" required')}
+      ${input('To (IST)','to',loginFilters.to,'type="datetime-local"')}
+      ${select('Customer','customer',customerOptions(true),loginFilters.customer)}
+      <button>Apply range</button>${button('From now','login-now')}${button('Refresh checks','refresh-stage')}</form>
+      <div id="ppLoginResults">${loadingState('Loading login checks…')}</div></section>`;
+    lastLoginRender='';
+  }
+  let lastLoginRender='';
+  function renderLoginResults(now=Date.now(),onlyChanged=false){
+    const target=root.querySelector('#ppLoginResults');
+    if(!target||!loginFilters||onlyChanged&&!target.dataset.ready)return;
+    target.dataset.ready='true';
+    root.querySelector('#ppLoginClock').textContent=dateLabel(now)+' · '+hhmm(now)+' IST';
+    root.querySelector('#ppLoginWindow').textContent=loginFilters.slot?'Showing this requirement':
+      loginFilters.live?'In-progress and upcoming slots from the current time':'Slots that overlap the selected range';
+    const slots=data.requirements.filter(row=>matchesCustomer(row,loginFilters.customer)&&
+      (!loginFilters.slot||row.id===loginFilters.slot)&&(!loginFilters.live||Date.parse(row.slot_end)>now));
+    const people=byRequirement(data.assignments);
+    const totals=loginMetrics(slots,data.assignments,now);
+    const states=new Set(Object.keys(checkLabels));
+    const groups=slots.map(row=>{
+      const assigned=people.get(row.id)||[];
+      const filtered=states.has(loginMode)?assigned.filter(a=>loginStatus(a,row,now)===loginMode):assigned;
+      return {row,assigned,filtered};
+    }).filter(({row,assigned,filtered})=>states.has(loginMode)?filtered.length:
+      loginMode==='unfilled'?assigned.length<row.proctors_required:loginMode==='assigned'?assigned.length>0:true);
+    loginPage=Math.min(loginPage,Math.max(0,Math.ceil(groups.length/20)-1));
+    const keys=[['required','Required seats'],['assigned','Assigned'],['logged','Logged in'],['unlogged','Not logged in'],['upcoming','Upcoming checks'],['unfilled','Unfilled seats']];
+    const signature=JSON.stringify([totals,groups.map(({row,filtered})=>[row.id,filtered.map(a=>[a.id,loginStatus(a,row,now)])]),loginPage,loginMode]);
+    if(onlyChanged&&signature===lastLoginRender)return;
+    lastLoginRender=signature;
+    target.innerHTML=`<div class="pp-kpis">${keys.map(([key,label])=>`<button type="button" class="stat pp-kpi" data-pp-action="login-metric"
+      data-id="${key}" aria-pressed="${loginMode===key}"><strong>${totals[key]}</strong>${label}</button>`).join('')}</div>
+      <div class="pp-actions pp-login-controls"><h3>${loginMode==='all'?'All slots':keys.find(([key])=>key===loginMode)?.[1]||'All slots'}</h3>${loginMode!=='all'?button('Show all slots','login-metric','all'):''}</div>
+      ${groups.length?`<div class="pp-login-grid">${groups.slice(loginPage*20,loginPage*20+20).map(({row,assigned,filtered})=>
+        `<section class="pp-login-slot"><div class="section-heading"><div><h3>${esc(customerName(row))}</h3><p>${esc(dateLabel(row.slot_start)+' · '+slotLabel(row))} IST</p></div>
+        <span>${assigned.filter(a=>a.logged_in).length}/${assigned.length} logged in · ${assigned.length}/${row.proctors_required} assigned</span></div>
+        ${filtered.length?filtered.map(a=>{
+          const person=proctor(a.proctor_id),name=person?.name||'Proctor',state=loginStatus(a,row,now);
+          return `<div class="pp-check-row" id="pp-assignment-${esc(a.id)}"><div><strong>${esc(name)}</strong>
+          <small>${esc(vendorById(person?.vendor_id)?.name||person?.type)}</small></div>
+          <span class="pp-chip ${state==='logged'?'pp-full':state==='unlogged'?'pp-over':'pp-short'}">${checkLabels[state]}</span>
+          <label class="pp-login"><input type="checkbox" data-pp-login="${esc(a.id)}" aria-label="Mark ${esc(name)} logged in" ${a.logged_in?'checked':''} ${loginPending.has(a.id)?'disabled':''}> Confirm login</label>
+          <small>${a.logged_in_at?esc(dateLabel(a.logged_in_at)+' · '+hhmm(a.logged_in_at)+' IST'):''}</small></div>`;
+        }).join(''):loadingState('No proctors assigned to this slot.')}</section>`).join('')}</div>${pageControls(loginPage,groups.length)}`:loadingState('No slots match this view.')}`;
+    if(focusAssignment)focusSlotAssignment();
   }
 
   function reportFilters(isDashboard){
@@ -323,7 +437,7 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
     const conflicts=conflictIDs(data.assignments);
     const overlaps=assignments.filter(a=>conflicts.has(a.id));
     const shortages=slots.filter(row=>staffing(row,people.get(row.id)||[]).gap>0);
-    const pending=slots.filter(r=>r.vendor_share_status==='pending');
+    const pending=slots.filter(r=>mailFor(r).status!=='shared');
     const vendorSeats=assignments.filter(a=>proctor(a.proctor_id)?.type==='vendor');
     const cards=[
       ['required','Required',required,slots],['assigned','Assigned',assignments.length,assignments],
@@ -361,7 +475,7 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
       const entries=[],start=Date.parse(row.slot_start),end=Date.parse(row.slot_end),current=people.get(row.id)||[];
       const short=row.proctors_required-current.length;
       if(short>0&&start>=now&&start<=now+12*60*minute)entries.push([row,`Short by ${short}`]);
-      if(row.vendor_share_status==='pending')entries.push([row,'Vendor share pending']);
+      if(mailFor(row).status!=='shared')entries.push([row,'Vendor share pending']);
       if(start<=now&&end>now)current.filter(a=>!a.logged_in).forEach(a=>entries.push([row,`${proctor(a.proctor_id)?.name||'Proctor'} · Not logged in`]));
       return entries;
     });
@@ -404,113 +518,177 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
   const allocationStatus=row=>!row.shared_at?'pending':row.received===row.seats?'received':row.received?'partially_received':'shared';
   const emailFor=(slot,vendor,seats,customerLabel=customerName(slot))=>vendorEmail({slot,vendor,seats,customer:customerLabel});
   function renderVendorAllocations(row){
-    const total=allocations.reduce((count,a)=>count+a.seats,0),remaining=row.proctors_required-total;
-    const partnerOptions=[['','Choose a vendor'],...vendors.filter(v=>v.active&&!allocations.some(a=>a.vendor_id===v.id)).map(v=>[v.id,v.name])];
-    return `<section class="panel pp-detail-panel"><div class="section-heading"><h2>Vendor allocations</h2>
-      <span class="pp-chip pp-full">${esc(statuses[row.vendor_share_status]||statuses.pending)}</span></div>
-      <p>${total} of ${row.proctors_required} required seats allocated to vendors · ${remaining} unallocated</p>
-      ${remaining>0&&partnerOptions.length>1?`<form class="pp-actions pp-allocation-form" data-pp-form="allocate-vendor" data-id="${row.id}">
-      ${select('Vendor','vendor_id',partnerOptions,'','required')}${input('Seats','count',1,`type="number" min="1" max="${remaining}" required`)}
-      <button>Allocate</button></form>`:''}
-      ${vendors.length?'':loadingState('Add a vendor in Settings to start allocating seats.')}
+    const mail=mailShareProgress(row,allocations),remaining=row.proctors_required-mail.allocated;
+    const options=[['','Choose a vendor'],...vendors.filter(v=>v.active&&!allocations.some(a=>a.vendor_id===v.id)).map(v=>[v.id,v.name])];
+    return `<section class="panel pp-detail-panel"><div class="section-heading"><div><h2>Vendor breakdown</h2>
+      <p class="hint">${mail.allocated} of ${row.proctors_required} required seats allocated · ${remaining} available to allocate</p></div>${mailBadge(mail.status)}</div>
+      ${remaining>0&&options.length>1?`<form class="pp-actions pp-allocation-form" data-pp-form="allocate-vendor" data-id="${row.id}">
+      ${select('Vendor','vendor_id',options,'','required')}${input('Seats','count',1,`type="number" min="1" max="${remaining}" required`)}
+      <button>Add vendor allocation</button></form>`:''}
+      ${allocations.length?`<div class="scroll"><table class="activity pp-stage-table"><thead><tr>
+      <th>Vendor</th><th>Seats</th><th>Mail status</th><th>Email</th></tr></thead><tbody>
       ${allocations.map(a=>{
-        const partner=vendorById(a.vendor_id),status=allocationStatus(a);
-        return `<article class="pp-allocation"><div class="section-heading"><h3>${esc(partner?.name||'Vendor')}</h3><span class="pp-chip pp-short">${statuses[status]}</span></div>
-          <p>${a.received} of ${a.seats} seats received</p>
-          ${a.shared_at?`<p class="hint">Last draft opened by ${esc(a.shared_by_name)} · ${esc(dateLabel(a.shared_at)+' '+hhmm(a.shared_at))} IST</p>`:''}
-          ${status==='pending'?`<form class="pp-actions pp-allocation-form" data-pp-form="edit-allocation" data-id="${a.id}">
-          ${input('Seats','count',a.seats,`type="number" min="1" max="${remaining+a.seats}" required`)}
-          <button class="secondary">Update seats</button>${button('Remove','remove-allocation',a.id)}</form>`:
-          `<form class="pp-actions pp-allocation-form" data-pp-form="receive-vendor" data-id="${a.id}">
-          ${input('Seats received','count',a.received,`type="number" min="0" max="${a.seats}" required`)}<button class="secondary">Record received</button></form>`}
-          <div class="pp-actions">${partner?.active?button('Open email draft','vendor-draft',a.id,''):''}${partner?button('Copy email template','vendor-copy',a.id):''}</div>
-        </article>`;
-      }).join('')}
-      ${drafts.length?`<details><summary>Email draft history</summary><ul>${drafts.map(d=>`<li>${esc(d.actor_name)} · ${esc(dateLabel(d.opened_at)+' '+hhmm(d.opened_at))} IST · ${d.seats} seats · ${esc(d.recipients.join(', '))}</li>`).join('')}</ul></details>`:''}
-      <p class="hint">Opening a draft records the click and marks the allocation Shared. Send the message from your mail app.</p></section>`;
+        const partner=vendorById(a.vendor_id);
+        return `<tr><td><strong>${esc(partner?.name||'Vendor')}</strong><small>${esc(partner?.emails.join(', '))}</small></td>
+        <td>${a.shared_at||!partner?.active?a.seats:`<form class="pp-actions pp-allocation-form" data-pp-form="edit-allocation" data-id="${a.id}">
+        ${input('Seats','count',a.seats,`type="number" min="1" max="${remaining+a.seats}" required`)}
+        <button class="secondary">Save</button></form>`}</td>
+        <td>${mailBadge(a.shared_at?'shared':'pending')}${a.shared_at?`<small>${esc(a.shared_by_name||'')} · ${esc(dateLabel(a.shared_at)+' '+hhmm(a.shared_at))} IST</small>`:''}</td>
+        <td><div class="pp-actions">${partner?.active?button('Open email draft','vendor-draft',a.id,''):''}
+        ${partner?button('Copy email','vendor-copy',a.id):''}${!a.shared_at?button('Remove','remove-allocation',a.id):''}</div></td></tr>`;
+      }).join('')}</tbody></table></div>`:loadingState(vendors.some(v=>v.active)?'No vendors allocated yet.':'Add an active vendor in Settings to start allocating seats.')}
+      ${drafts.length?`<details class="pp-bulk"><summary>Email draft history</summary><ul>${drafts.map(d=>`<li>${esc(d.actor_name)} · ${esc(dateLabel(d.opened_at)+' '+hhmm(d.opened_at))} IST · ${d.seats} seats · ${esc(d.recipients.join(', '))}</li>`).join('')}</ul></details>`:''}
+      <p class="hint">Opening a draft records who shared it and when. Send the message from your email app.</p></section>`;
+  }
+  function renderVendorReplies(){
+    const replies=allocations.filter(row=>row.shared_at);
+    if(!replies.length)return '';
+    return `<section class="panel pp-detail-panel"><h2>Vendor replies</h2><div class="scroll"><table class="activity pp-stage-table"><thead><tr>
+      <th>Vendor</th><th>Requested</th><th>Reply status</th><th>Received seats</th></tr></thead><tbody>
+      ${replies.map(a=>`<tr><td>${esc(vendorById(a.vendor_id)?.name||'Vendor')}</td><td>${a.seats}</td>
+        <td>${esc(a.received===0?'Awaiting reply':statuses[allocationStatus(a)])}</td>
+        <td><form class="pp-actions pp-allocation-form" data-pp-form="receive-vendor" data-id="${a.id}">
+        ${input('Seats received','count',a.received,`type="number" min="0" max="${a.seats}" required`)}
+        <button class="secondary">Record reply</button></form></td></tr>`).join('')}</tbody></table></div></section>`;
+  }
+  function renderScheduling(row,assignments){
+    const {gap,filled,vendor}=staffing(row,assignments);
+    return `<section class="panel pp-detail-panel"><div class="section-heading"><div><h2>Assigned proctors</h2>
+      <p class="hint">${filled} of ${row.proctors_required} assigned · ${filled-vendor} internal · ${vendor} vendor</p></div>
+      <span class="pp-chip ${gap>0?'pp-short':'pp-full'}">${gap>0?gap+' open':gap<0?-gap+' over':'Fully scheduled'}</span></div>
+      <div class="pp-assigned-list">${assignments.map(a=>assignmentRow(a,row)).join('')||loadingState('No proctors assigned yet.')}</div></section>
+      <section class="panel pp-detail-panel"><div class="section-heading"><h2>Add proctors</h2>${button('Add by email','new-slot-proctor',row.id)}</div>
+      ${assignmentPicker(row)}
+      <details class="pp-bulk"><summary>Upload proctors CSV</summary><form data-pp-form="proctors-preview" data-id="${row.id}">
+      <label class="field">Proctors CSV<input type="file" name="file" accept=".csv,text/csv" required></label>
+      <p class="hint">Use an existing email or provide the name and type for new proctors. Vendor proctors need a vendor from Settings.</p>
+      <div class="pp-actions"><button>Preview CSV</button>${button('Download template','proctors-template')}</div>
+      </form><div id="ppProctorPreview"></div></details></section>${renderVendorReplies()}`;
+  }
+  function renderProgress(row,assignments){
+    const mail=mailShareProgress(row,allocations),logged=assignments.filter(a=>a.logged_in).length;
+    const received=allocations.reduce((total,a)=>total+a.received,0);
+    const created=row.created_at?dateLabel(row.created_at)+' · '+hhmm(row.created_at)+' IST':'';
+    return `<div class="pp-progress">
+      <section class="panel pp-detail-panel"><h3>Requirement</h3><strong>${row.proctors_required} proctors required</strong>
+      ${created?`<p class="hint">Added ${esc(created)}</p>`:''}
+      <div class="pp-actions">${button('Edit slot','edit-requirement',row.id)}${button('Delete slot','delete-requirement',row.id,'danger')}</div></section>
+      <section class="panel pp-detail-panel"><h3>Vendor sharing</h3>${mailBadge(mail.status)}
+      <p>${mail.allocated} seats allocated · ${mail.sent}/${allocations.length} vendor emails shared</p>
+      ${button('Manage sharing','open-vendors',row.id)}</section>
+      <section class="panel pp-detail-panel"><h3>Scheduling</h3><strong>${assignments.length}/${row.proctors_required} assigned</strong>
+      ${received?`<p>${received} seats confirmed by vendors</p>`:''}${button('Manage assignments','open-scheduling',row.id)}</section>
+      <section class="panel pp-detail-panel"><h3>Login check</h3><strong>${logged}/${assignments.length} logged in</strong>
+      <p>${Date.parse(row.slot_start)>Date.now()?'Slot is upcoming':`${assignments.length-logged} awaiting login confirmation`}</p>
+      ${button('Check this slot','login-slot',row.id)}</section></div>`;
   }
   function renderDetail(){
     const row=slotById(detailId);
-    if(!row){root.innerHTML=`<div class="panel">${button('Back to '+(tab==='dashboard'?'Dashboard':'slots'),'close-slot')}${loadingState('This slot is no longer available.')}</div>`;return;}
+    const back=button('Back to '+pageNames[returnTab],'close-slot');
+    if(!row){root.innerHTML=`<div class="panel">${back}${loadingState('This slot is no longer available.')}</div>`;return;}
     const assignments=data.assignments.filter(a=>a.requirement_id===row.id);
-    const {gap,filled,vendor}=staffing(row,assignments);
-    root.innerHTML=`<div class="pp-slot-page"><div class="pp-actions">${button(tab==='dashboard'?'Back to Dashboard':tab==='entries'?'Back to Data entries':'Back to slots','close-slot')}</div>
-      <section class="panel pp-detail-heading"><div class="section-heading"><div><h2>${esc(customerName(row))}</h2>
-      <p>${esc(dateLabel(row.slot_start)+' · '+slotLabel(row))} IST · ${row.duration_minutes} min</p></div>
-      <div class="pp-actions">${button('Edit slot','edit-requirement',row.id)}${button('Delete slot','delete-requirement',row.id,'danger')}</div></div>
-      <div class="pp-actions"><span class="pp-chip pp-full">${row.proctors_required} required</span><span class="pp-chip pp-full">${filled} assigned · ${filled-vendor} internal · ${vendor} vendor</span>
-      <span class="pp-chip ${gap>0?'pp-short':'pp-full'}">${gap>0?gap+' short':gap<0?-gap+' over':'Fully staffed'}</span></div>
-      ${row.remarks?`<p class="hint">${esc(row.remarks)}</p>`:''}</section>
-      <section class="panel pp-detail-panel"><div class="section-heading"><h2>Assigned proctors</h2>${button('Add by email','new-slot-proctor',row.id)}</div>
-      <div class="pp-assigned-list">${assignments.map(a=>assignmentRow(a,row)).join('')||loadingState('No proctors assigned yet.')}</div>
-      </section>
-      <div class="pp-detail-tools"><section class="panel pp-detail-panel"><h2>Add proctors</h2>${assignmentPicker(row)}
-      <details class="pp-bulk"><summary>Upload proctors CSV</summary><form data-pp-form="proctors-preview" data-id="${row.id}">
-      <label class="field">Proctors CSV<input type="file" name="file" accept=".csv,text/csv" required></label>
-      <p class="hint">Use existing proctor emails or provide a name and type for new proctors. Vendor proctors need a vendor from Settings.</p>
-      <div class="pp-actions"><button>Preview CSV</button>${button('Download template','proctors-template')}</div>
-      </form><div id="ppProctorPreview"></div></details></section>
-      ${renderVendorAllocations(row)}</div></div>`;
-    tick();
-    if(focusAssignment){
-      const target=document.getElementById('pp-assignment-'+focusAssignment);
-      if(target){target.classList.add('pp-focused-assignment');target.scrollIntoView({block:'nearest'});}
-      focusAssignment='';
-    }
+    const actions=isQueue(tab)?button('View progress','open-slot',row.id):'';
+    const body=tab==='vendor'?renderVendorAllocations(row):tab==='scheduling'?renderScheduling(row,assignments):renderProgress(row,assignments);
+    root.innerHTML=`<div class="pp-slot-page"><div class="pp-actions">${back}${actions}${button('Refresh slot','refresh-stage')}</div>
+      <section class="panel pp-detail-heading"><h2>${esc(customerName(row))}</h2>
+      <p>${esc(dateLabel(row.slot_start)+' · '+slotLabel(row))} IST · ${row.duration_minutes} min</p>
+      ${row.remarks?`<p class="hint">${esc(row.remarks)}</p>`:''}</section>${body}</div>`;
+    if(focusAssignment)focusSlotAssignment();
   }
   let focusAssignment='';
+  function focusSlotAssignment(){
+    const target=document.getElementById('pp-assignment-'+focusAssignment);
+    if(target){target.classList.add('pp-focused-assignment');target.scrollIntoView({block:'nearest'});focusAssignment='';}
+  }
   async function refreshDetail(request,id){
+    const currentTab=tab;
     const [row,people,shares]=await Promise.all([
       result(table('requirements').select('*').eq('id',id).maybeSingle()),
-      pages(()=>table('assignments').select('*').eq('requirement_id',id).order('id')),
+      currentTab==='vendor'?[]:pages(()=>table('assignments').select('*').eq('requirement_id',id).order('id')),
       pages(()=>table('vendor_allocations').select('*').eq('requirement_id',id).order('created_at').order('id')),
     ]);
     const [overlapping,log]=await Promise.all([
-      row?availability(row):new Map(),
-      shares.length?result(table('vendor_drafts').select('*').in('allocation_id',shares.map(share=>share.id)).order('opened_at',{ascending:false}).limit(50)):[],
+      row&&currentTab==='scheduling'?availability(row):new Map(),
+      currentTab==='vendor'&&shares.length?result(table('vendor_drafts').select('*').in('allocation_id',shares.map(share=>share.id)).order('opened_at',{ascending:false}).limit(50)):[],
     ]);
     if(request!==loadNumber||detailId!==id||!visible()||!planner())return;
-    data={requirements:row?[row]:[],assignments:people};
+    data={requirements:row?[row]:[],assignments:people,mail:byRequirement(shares)};
     allocations=shares;drafts=log;busy=overlapping;
     renderDetail();
   }
   async function refresh(){
     const request=++loadNumber,currentTab=tab;
-    if(detailId&&planner()){await refreshDetail(request,detailId);await refreshAlerts();return;}
+    if(detailId&&planner()){
+      await refreshDetail(request,detailId);
+      if(request===loadNumber&&alertDay!==dayOf())await refreshAlerts();
+      return;
+    }
     if(currentTab==='settings'){
       if(visible())renderSettings();
       await refreshAlerts();
       return;
     }
-    const range=currentTab==='work'?{from:workDay,to:workDay}:currentTab==='dashboard'?dashboardFilters:historyFilters;
-    const next=await schedule(range.from,range.to);
+    const range=currentTab==='work'?{from:workDay,to:workDay}:currentTab==='dashboard'?dashboardFilters:
+      isQueue(currentTab)?queueFilters[currentTab]:historyFilters;
+    const withMail=planner()&&['work','vendor','dashboard'].includes(currentTab);
+    const next=currentTab==='login'?
+      await scheduleWindow(loginFilters.live?new Date().toISOString():parseIST(loginFilters.from),loginFilters.to?parseIST(loginFilters.to):''):
+      await schedule(range.from,range.to,withMail);
     if(request!==loadNumber||tab!==currentTab||!getGrant()||!visible())return;
     data=next;
     if(currentTab==='work')renderSlots();
+    else if(currentTab==='login')renderLoginResults();
+    else if(isQueue(currentTab))renderQueueResults();
     else if(currentTab==='entries')renderHistory();
     else loadDashboard();
     await refreshAlerts(currentTab==='work'&&workDay===dayOf()?next:undefined);
   }
 
-  async function showTab(next){
-    if(!getGrant())return;
-    tab=planner()?next:'work';
-    detailId='';
+  function updateTabButtons(){
     for(const b of nav.querySelectorAll('[data-pp-tab]')){
       b.hidden=!planner()&&b.dataset.ppTab!=='work';
       const active=b.dataset.ppTab===tab;
       b.classList.toggle('active',active);
       if(active)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');
     }
+  }
+  async function showTab(next,loginRange=null){
+    if(!getGrant())return;
+    const request=++navigationNumber;
+    loadNumber++;
+    tab=planner()?next:'work';
+    detailId='';
+    if(!loginRange)focusAssignment='';
+    data=emptySchedule();
+    updateTabButtons();
     if(!catalogReady||planner()&&['work','settings'].includes(tab)){
       if(!catalogReady)root.innerHTML=loadingState('Loading Proctor Planner…');
       await catalog();
-      if(!getGrant()||!visible())return;
+      if(request!==navigationNumber||!getGrant()||!visible())return;
     }
     if(tab==='work')renderWork();
+    else if(tab==='login'){
+      loginFilters=loginRange||fromNow();
+      loginMode='all';loginPage=0;
+      renderLogin();
+    }else if(isQueue(tab)){
+      queuePage=0;
+      renderQueue();
+    }
     else if(tab!=='settings')renderReport(tab==='dashboard');
     connect();
     if(!clockTimer)clockTimer=setInterval(tick,30000);
+    await refresh();
+  }
+
+  async function openSlot(stage,id,assignmentId=''){
+    navigationNumber++;
+    returnTab=tab;
+    tab=stage;
+    detailId=id;
+    focusAssignment=assignmentId;
+    updateTabButtons();
+    root.innerHTML=loadingState('Loading slot…');
     await refresh();
   }
 
@@ -552,7 +730,7 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
     if(!row||!tr)return;
     const fields=isRequirement?requirementFields(row):
       select('Proctor','proctor_id',proctors.filter(p=>p.active||p.id===row.proctor_id).map(p=>[p.id,p.name]),row.proctor_id,'required')+
-      `<label class="pp-login"><input name="logged_in" type="checkbox" ${row.logged_in?'checked':''}> Logged in</label>`+notes('Remarks',row.remarks);
+      notes('Remarks',row.remarks);
     tr.innerHTML=`<td colspan="${isRequirement?7:6}"><form class="pp-inline-edit" data-pp-form="${isRequirement?'edit-requirement':'edit-assignment'}" data-id="${id}">${fields}
       <div class="form-actions"><button type="submit">Save changes</button>${button('Cancel','cancel-inline')}</div></form></td>`;
     tr.querySelector('select')?.focus();
@@ -673,14 +851,31 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
         case 'proctors-template':downloadCsv([proctorColumns],'worklog-proctors-template');return;
         case 'drill':drill=id;loadDashboard();document.getElementById('ppDashboardDetails')?.scrollIntoView({block:'nearest'});return;
         case 'close-drill':drill='';loadDashboard();return;
-        case 'open-slot':
+        case 'open-slot':await openSlot('work',id);return;
+        case 'open-vendors':await openSlot('vendor',id);return;
+        case 'open-scheduling':await openSlot('scheduling',id);return;
         case 'open-assignment':{
-          const assignment=action==='open-assignment'?data.assignments.find(a=>a.id===id):null;
-          detailId=assignment?.requirement_id||id;focusAssignment=assignment?.id||'';
-          root.innerHTML=loadingState('Loading slot…');
-          await refresh();return;
+          const assignment=data.assignments.find(a=>a.id===id);
+          if(assignment)await openSlot('scheduling',assignment.requirement_id,assignment.id);
+          return;
         }
-        case 'close-slot':await showTab(tab);return;
+        case 'login-slot':{
+          const row=slotById(id);
+          if(!row)return;
+          const client=directory.find(c=>c.planner_id===row.customer_id);
+          await showTab('login',{live:false,from:istInput(row.slot_start),to:istInput(row.slot_end),customer:client?.id||row.customer_id,slot:row.id});
+          return;
+        }
+        case 'close-slot':await showTab(returnTab);return;
+        case 'refresh-stage':await refresh();return;
+        case 'stage-page':
+          if(tab==='login'){loginPage=Number(id);renderLoginResults();}
+          else if(isQueue(tab)){queuePage=Number(id);renderQueueResults();}
+          return;
+        case 'login-metric':loginMode=id;loginPage=0;renderLoginResults();return;
+        case 'login-now':
+          loginFilters=fromNow();loginMode='all';loginPage=0;
+          renderLogin();await refresh();return;
         case 'new-slot-proctor':
           openDialog('Assign a proctor by email',`<form data-pp-form="assign-email" data-id="${id}">
             ${proctorFields()}<datalist id="ppProctorEmails">${proctors.filter(p=>p.active&&p.email).map(p=>`<option value="${esc(p.email)}">${esc(p.name)}</option>`).join('')}</datalist>
@@ -698,7 +893,7 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
         case 'delete-requirement':
           if(!confirm('Delete this slot, its assignments, and its vendor allocation history?'))return;
           await result(table('requirements').delete().eq('id',id));
-          if(detailId===id){await showTab(tab);return;}
+          if(detailId===id){await showTab(returnTab);return;}
           break;
         case 'remove-assignment':
           if(!confirm('Remove this assignment?'))return;
@@ -832,9 +1027,17 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
         case 'edit-assignment':{
           const row=data.assignments.find(a=>a.id===id);
           if(!row)throw Error('This assignment was removed. Refresh the page.');
-          await saveAssignment({requirement_id:row.requirement_id,proctor_id:v.proctor_id,remarks:String(v.remarks||'').trim(),logged_in:v.logged_in==='on'},id);
+          await saveAssignment({requirement_id:row.requirement_id,proctor_id:v.proctor_id,remarks:String(v.remarks||'').trim()},id);
           break;
         }
+        case 'queue-filter':
+          validateDateRange(v,false);
+          queueFilters[tab]=v;queuePage=0;break;
+        case 'login-range':
+          if(v.to&&Date.parse(parseIST(v.to))<=Date.parse(parseIST(v.from)))throw Error('To must be later than From.');
+          loginFilters={...v,live:false};loginMode='all';loginPage=0;
+          renderLogin();
+          break;
         case 'dashboard-filter':validateDateRange(v,true);dashboardFilters=v;drill='';break;
         case 'history-filter':validateDateRange(v,false);historyFilters=v;historyPage=0;break;
         case 'save-settings':
@@ -898,13 +1101,31 @@ export function setupProctorPlanner({supabase,csvCell,toast,getGrant,activate}){
       proctorPreview=[];
       root.querySelector('#ppProctorPreview').replaceChildren();
     }
-    if(!control.dataset.ppLogin)return;
+    const loginId=control.dataset.ppLogin;
+    if(!loginId||loginPending.has(loginId))return;
+    const auth=authGeneration,loginView=tab==='login',checked=control.checked;
+    loginPending.add(loginId);
     control.disabled=true;
     try{
-      await result(supabase.rpc('pp_mark_logged_in',{p_assignment:control.dataset.ppLogin,p_logged_in:control.checked}));
-      await refresh();
-    }catch(error){control.checked=!control.checked;reportError(error);}
-    finally{control.disabled=false;}
+      await rpc('mark_logged_in',{p_assignment:loginId,p_logged_in:checked});
+      if(auth!==authGeneration)return;
+      if(loginView){
+        const saved=await result(table('assignments').select('id,logged_in,logged_in_at').eq('id',loginId).maybeSingle());
+        if(auth!==authGeneration)return;
+        if(saved){
+          data.assignments=data.assignments.map(a=>a.id===loginId?{...a,...saved}:a);
+          for(const item of alertRows)if(item.assignment.id===loginId)item.assignment={...item.assignment,...saved};
+          alertList();
+        }
+      }else await refresh();
+    }catch(error){control.checked=!checked;reportError(error);}
+    finally{
+      if(auth===authGeneration){
+        loginPending.delete(loginId);
+        control.disabled=false;
+        if(loginView&&tab==='login')renderLoginResults();
+      }
+    }
   });
   nav.addEventListener('click',event=>{
     const button=event.target.closest('[data-pp-tab]');

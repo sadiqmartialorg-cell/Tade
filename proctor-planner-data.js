@@ -154,6 +154,31 @@ export function byRequirement(assignments){
   }
   return map;
 }
+export function mailShareProgress(requirement,shares){
+  const sent=shares.filter(row=>row.shared_at).length;
+  return {
+    allocated:shares.reduce((sum,row)=>sum+row.seats,0),
+    sent,
+    status:shares.length?(sent===shares.length?'shared':sent?'partial':'pending'):
+      (['shared','received','partially_received'].includes(requirement.vendor_share_status)?'shared':'pending'),
+  };
+}
+export function loginStatus(assignment,slot,now){
+  if(assignment.logged_in)return 'logged';
+  return Date.parse(slot.slot_start)<=now?'unlogged':'upcoming';
+}
+export function loginMetrics(slots,assignments,now){
+  const people=byRequirement(assignments);
+  const totals={required:0,assigned:0,logged:0,unlogged:0,upcoming:0,unfilled:0};
+  for(const slot of slots){
+    const entries=people.get(slot.id)||[];
+    totals.required+=slot.proctors_required;
+    totals.assigned+=entries.length;
+    totals.unfilled+=Math.max(0,slot.proctors_required-entries.length);
+    for(const entry of entries)totals[loginStatus(entry,slot,now)]++;
+  }
+  return totals;
+}
 export function conflictIDs(assignments){
   const groups=new Map();
   for(const row of assignments){
