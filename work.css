@@ -87,3 +87,42 @@
 .requester-suggestions button:hover, .requester-suggestions button:focus-visible { background: #e8f1fd; }
 .requester-suggestions small { display: block; margin-top: 2px; color: var(--muted); font-weight: 400; }
 .requester-status { margin: 5px 0; }
+
+.reporting-customer-picker {
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #fff;
+}
+.reporting-customer-picker > summary {
+  padding: 10px 12px;
+  color: var(--ink);
+  cursor: pointer;
+}
+.reporting-customer-picker > summary span {
+  overflow-wrap: anywhere;
+}
+.reporting-customer-panel {
+  padding: 10px 12px;
+  border-top: 1px solid #e2e8f0;
+}
+.reporting-customer-options {
+  max-height: 12rem;
+  overflow: auto;
+  margin-top: 6px;
+}
+.reporting-customer-options label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 4px 0;
+  cursor: pointer;
+}
+.reporting-customer-options label input {
+  flex: none;
+  width: auto;
+  margin: 0;
+}
+.reporting-customer-options label span {
+  overflow-wrap: anywhere;
+}

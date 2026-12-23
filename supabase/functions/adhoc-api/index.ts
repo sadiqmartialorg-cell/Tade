@@ -123,19 +123,15 @@ Deno.serve(async (req: Request) => {
       if (keys.some(key => !allowed.has(key))) throw new Error('Choose available tracker modules')
       return keys
     }
-    const setUserModules = async (id: string, keys: string[], plannerRole?: unknown) => {
-      if (plannerRole !== undefined && plannerRole !== 'planner' && plannerRole !== 'proctor')
-        throw new Error('Choose Planner or Proctor for Proctor Planner')
+    const setUserModules = async (id: string, keys: string[]) => {
       const admin = serviceClient()
       const { data: before, error: beforeError } = await admin.from('worklog_user_modules')
-        .select('module_key,module_role').eq('user_id', id)
+        .select('module_key').eq('user_id', id)
       if (beforeError) throw beforeError
       const current = new Set((before ?? []).map(row => row.module_key))
       const desired = new Set(keys)
       const removed = [...current].filter(key => !desired.has(key))
-      const priorRole = before?.find(row => row.module_key === 'proctor_planner')?.module_role
-      const role = plannerRole ?? priorRole ?? 'proctor'
-      const changed = keys.filter(key => !current.has(key) || key === 'proctor_planner' && plannerRole !== undefined && priorRole !== role)
+      const changed = keys.filter(key => !current.has(key))
       if (removed.length) {
         const { error: deleteError } = await admin.from('worklog_user_modules')
           .delete().eq('user_id', id).in('module_key', removed)
@@ -143,8 +139,7 @@ Deno.serve(async (req: Request) => {
       }
       if (changed.length) {
         const { error } = await admin.from('worklog_user_modules')
-          .upsert(changed.map(module_key => ({ user_id: id, module_key,
-            module_role: module_key === 'proctor_planner' ? role : null })))
+          .upsert(changed.map(module_key => ({ user_id: id, module_key })))
         if (error) {
           if (removed.length) await admin.from('worklog_user_modules')
             .insert((before ?? []).filter(row => removed.includes(row.module_key)).map(row => ({ user_id: id, ...row })))
@@ -189,13 +184,12 @@ Deno.serve(async (req: Request) => {
       if (!profile) throw new Error('Profile not found')
       const [moduleRows, grants] = await Promise.all([
         serviceClient().from('worklog_modules').select('key,name,sort_order').eq('active', true).order('sort_order'),
-        serviceClient().from('worklog_user_modules').select('module_key,module_role').eq('user_id', profile.id),
+        serviceClient().from('worklog_user_modules').select('module_key').eq('user_id', profile.id),
       ])
       if (moduleRows.error) throw moduleRows.error
       if (grants.error) throw grants.error
       const granted = new Set((grants.data ?? []).map(g => g.module_key))
-      const modules = (moduleRows.data ?? []).filter(m => granted.has(m.key)).map(module => module.key === 'proctor_planner'
-        ? {...module, module_role: grants.data?.find(grant => grant.module_key === module.key)?.module_role ?? 'proctor'} : module)
+      const modules = (moduleRows.data ?? []).filter(m => granted.has(m.key))
       const trackers = modules.filter(m => MODULE_TABLES[m.key])
       const selected = trackers.some(m => m.key === moduleKey) ? moduleKey : trackers[0]?.key ?? null
       const initial = selected ? await (async () => {
@@ -326,9 +320,10 @@ Deno.serve(async (req: Request) => {
           p_session_id: args.sessionId, p_department_id: args.departmentId,
           p_customer_id: args.customerId, p_task_id: args.taskId, p_remarks: args.remarks ?? '',
         })
-        : await supabase.rpc('reporting_submit_task', {
+        : await supabase.rpc('reporting_submit_task_customers', {
           p_session_id: args.sessionId, p_raised_by_id: args.raisedById,
-          p_customer_id: args.customerId, p_task_id: args.taskId, p_remarks: args.remarks ?? '',
+          p_customer_ids: args.customerIds ?? (args.customerId ? [args.customerId] : []),
+          p_task_id: args.taskId, p_remarks: args.remarks ?? '',
         })
       if (error) throw error
       return json({ id: data.id, duration: data.duration_seconds })
@@ -342,12 +337,15 @@ Deno.serve(async (req: Request) => {
       if (!Number.isFinite(seconds) || seconds < 1 || seconds > 2147483647 || stop.getTime() > Date.now() + 60000)
         throw new Error('Choose a start before the stop time, with at least one second of completed work and no future stop time')
       if (!/^\d{4}-\d{2}-\d{2}$/.test(workDate)) throw new Error('Choose a valid work date')
-      const shared = { p_customer_id: args.customerId, p_task_id: args.taskId,
+      const shared = { p_task_id: args.taskId,
         p_work_date: workDate, p_started_at: start.toISOString(),
         p_stopped_at: stop.toISOString(), p_remarks: args.remarks ?? '' }
       const { data, error } = moduleKey === 'ms_tracker'
-        ? await supabase.rpc('adhoc_submit_manual_task', { ...shared, p_department_id: args.departmentId })
-        : await supabase.rpc('reporting_submit_manual_task', { ...shared, p_raised_by_id: args.raisedById })
+        ? await supabase.rpc('adhoc_submit_manual_task', { ...shared, p_customer_id: args.customerId, p_department_id: args.departmentId })
+        : await supabase.rpc('reporting_submit_manual_task_customers', {
+          ...shared, p_raised_by_id: args.raisedById,
+          p_customer_ids: args.customerIds ?? (args.customerId ? [args.customerId] : []),
+        })
       if (error) throw error
       return json({ id: data.id, duration: data.duration_seconds })
     }
@@ -507,18 +505,15 @@ Deno.serve(async (req: Request) => {
       const [people, grants] = await Promise.all([
         serviceClient().from('adhoc_profiles')
           .select('id,email,display_name,job_role,job_roles,manager_id,active,tree_placed,tree_col,tree_row').order('display_name'),
-        serviceClient().from('worklog_user_modules').select('user_id,module_key,module_role'),
+        serviceClient().from('worklog_user_modules').select('user_id,module_key'),
       ])
       if (people.error) throw people.error
       if (grants.error) throw grants.error
       const byUser = new Map<string, string[]>()
-      const plannerRoles = new Map<string,string>()
       for (const grant of grants.data ?? []) {
         byUser.set(grant.user_id, [...(byUser.get(grant.user_id) ?? []), grant.module_key])
-        if (grant.module_key === 'proctor_planner') plannerRoles.set(grant.user_id, grant.module_role ?? 'proctor')
       }
-      return json((people.data ?? []).map(person => ({ ...person, modules: byUser.get(person.id) ?? [],
-        proctorPlannerRole: plannerRoles.get(person.id) })))
+      return json((people.data ?? []).map(person => ({ ...person, modules: byUser.get(person.id) ?? [] })))
     }
     if (action === 'set_user_active') {
       await assertUserAdmin()
@@ -648,7 +643,7 @@ Deno.serve(async (req: Request) => {
         .update({ display_name: displayName, job_roles: roles, job_role: jobRole })
         .eq('id', id).select('id,email,display_name,job_role,job_roles,manager_id,active,tree_placed,tree_col,tree_row').single()
       if (error) throw error
-      try { if (modules) await setUserModules(id, modules, args.proctorPlannerRole) }
+      try { if (modules) await setUserModules(id, modules) }
       catch (moduleError) {
         await admin.from('adhoc_profiles').update({ display_name: target.display_name,
           job_roles: target.job_roles, job_role: target.job_role }).eq('id', id)
@@ -783,7 +778,7 @@ Deno.serve(async (req: Request) => {
         if (cleanupError) console.error('Failed to clean up Auth user after profile creation error', cleanupError)
         throw profileError
       }
-      try { await setUserModules(created.user.id, modules, args.proctorPlannerRole) }
+      try { await setUserModules(created.user.id, modules) }
       catch (moduleError) {
         const { error: cleanupError } = await admin.auth.admin.deleteUser(created.user.id)
         if (cleanupError) console.error('Failed to clean up Auth user after module grant error', cleanupError)

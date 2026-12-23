@@ -17,7 +17,7 @@ export function setupOperations({supabase,getUser,getModules,toast,closeUserDraw
   async function call(action,args={}) {const {data,error}=await supabase.functions.invoke('worklog-operations',{body:{action,args}});if(error){let detail;try{detail=await error.context?.json()}catch(_){}throw Error(detail?.error||error.message)}if(data?.error)throw Error(data.error);return data}
   function activate(id) {
     closeUserDrawer();document.querySelectorAll('.view').forEach(x=>x.classList.remove('active'));$(id).classList.add('active');
-    $('trackerTabs').hidden=true;$('usersTabs').hidden=true;$('dailyTabs').hidden=id!=='dailyActivity';$('proctorPlannerTabs').hidden=true;$('proctorPlannerNav').classList.remove('active');
+    $('trackerTabs').hidden=true;$('usersTabs').hidden=true;$('dailyTabs').hidden=id!=='dailyActivity';
     for(const nav of ['trackerNav','reportingNav','usersNav','dailyNav','rosterNav'])$(nav).classList.toggle('active',nav===(id==='dailyActivity'?'dailyNav':id==='rosterView'?'rosterNav':''));
     $('inboxButton').classList.toggle('active',id==='inboxView');
     window.scrollTo(0,0);
