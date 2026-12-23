@@ -1,0 +1,40 @@
+.pm-panel { margin: 0 0 14px; min-width: 0; }
+.pm-heading, .pm-actions, .pm-status { display: flex; align-items: center; flex-wrap: wrap; gap: 9px 12px; }
+.pm-heading { justify-content: space-between; margin-bottom: 10px; }
+.pm-heading h2, .pm-heading h3, #pmDialog h2 { margin: 0; }
+.pm-heading .hint { margin: 4px 0; }
+.pm-filters { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; margin: 10px 0 14px; }
+.pm-filters .field { flex: 1 1 135px; margin: 0; min-width: 0; }
+#proctorManagement .field > span { display: block; font-weight: 700; margin: 0 0 5px; }
+.pm-table { overflow: auto; margin: 8px 0 12px; }
+.pm-table table { width: 100%; border-collapse: collapse; }
+.pm-table th, .pm-table td { text-align: left; padding: 9px; border-bottom: 1px solid var(--line); }
+.pm-table th { background: var(--bg); font-size: 12px; color: var(--muted); }
+.pm-table td { overflow-wrap: anywhere; }
+.pm-table td button { padding: 5px 9px; }
+.pm-table small, .pm-check small, .pm-confirm-list small, .pm-vendor-row small { color: var(--muted); }
+.pm-pager { justify-content: end; }
+.pm-status { background: var(--bg); padding: 10px 12px; border-radius: 8px; }
+.pm-notes { white-space: pre-wrap; overflow-wrap: anywhere; }
+.pm-badge { display: inline-block; color: #344b68; background: #edf3fa; border-radius: 20px; font-weight: 700; padding: 3px 8px; white-space: nowrap; }
+.pm-assigned { color: #176746; background: #e2f4e9; }
+.pm-review_required { color: #902f20; background: #fce8e3; }
+.pm-standby { color: #6e480d; background: #fcf0d7; }
+#pmDialog { width: min(740px, calc(100vw - 30px)); max-height: 90vh; padding: 20px; border: 1px solid var(--line); border-radius: 14px; color: var(--ink); }
+#pmDialog::backdrop { background: #1b2c4560; }
+#pmDialog .pm-dialog-error { padding: 8px; background: #fff1ef; border-radius: 8px; }
+.pm-checklist, .pm-confirm-list { max-height: 42vh; overflow: auto; border: 1px solid var(--line); border-radius: 8px; margin: 10px 0; }
+.pm-check { display: flex; align-items: center; gap: 10px; padding: 7px; cursor: pointer; }
+.pm-check input { flex: none; accent-color: var(--blue); width: 16px; height: 16px; }
+.pm-checklist > .pm-check + .pm-check, .pm-vendor-row + .pm-vendor-row { border-top: 1px solid var(--line); }
+.pm-vendor-row { display: grid; grid-template-columns: minmax(115px, 1fr) 88px minmax(0, 2fr); align-items: center; gap: 8px; padding: 5px 10px; overflow-wrap: anywhere; }
+.pm-vendor-row input[type=number] { width: 100%; padding: 6px; }
+.pm-confirm-list { padding: 9px 28px; }
+.pm-contact { margin: 8px 0 12px; border: 1px solid var(--line); border-radius: 8px; }
+.pm-contact .field { margin: 6px 0; }
+.pm-sr { position: absolute; clip-path: inset(50%); height: 1px; width: 1px; overflow: hidden; white-space: nowrap; }
+@media (max-width: 620px) {
+  #pmDialog .row { grid-template-columns: 1fr; gap: 2px; }
+  .pm-vendor-row { grid-template-columns: minmax(100px, 1fr) 70px; }
+  .pm-vendor-row small { grid-column: 1/-1; }
+}

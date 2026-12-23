@@ -16,7 +16,7 @@ export function setupOperations({supabase,getUser,getModules,toast,closeUserDraw
   const allowed=key=>getModules().some(m=>m.key===key);
   async function call(action,args={}) {const {data,error}=await supabase.functions.invoke('worklog-operations',{body:{action,args}});if(error){let detail;try{detail=await error.context?.json()}catch(_){}throw Error(detail?.error||error.message)}if(data?.error)throw Error(data.error);return data}
   function activate(id) {
-    closeUserDrawer();document.querySelectorAll('.view').forEach(x=>x.classList.remove('active'));$(id).classList.add('active');
+    window.WorkLogProctors?.hide();closeUserDrawer();document.querySelectorAll('.view').forEach(x=>x.classList.remove('active'));$(id).classList.add('active');
     $('trackerTabs').hidden=true;$('usersTabs').hidden=true;$('dailyTabs').hidden=id!=='dailyActivity';
     for(const nav of ['trackerNav','reportingNav','usersNav','dailyNav','rosterNav'])$(nav).classList.toggle('active',nav===(id==='dailyActivity'?'dailyNav':id==='rosterView'?'rosterNav':''));
     $('inboxButton').classList.toggle('active',id==='inboxView');
@@ -863,7 +863,7 @@ export function setupOperations({supabase,getUser,getModules,toast,closeUserDraw
       if(pendingPushTest?.id===id)completePushTest(error.message);
     }
   }
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&getUser()&&Date.now()-lastInboxCheck>5*60000)refreshInbox()});
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&getUser()&&getUser().jobRole!=='Vendor'&&Date.now()-lastInboxCheck>5*60000)refreshInbox()});
   let inboxPushTimer;
   navigator.serviceWorker?.addEventListener('message',event=>{
     if(event.data?.type==='worklog-push-received'&&pendingPushTest?.id===event.data.id){

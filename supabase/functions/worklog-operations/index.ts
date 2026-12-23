@@ -411,6 +411,7 @@ Deno.serve(async request=>{
     const {data:{user},error:authError}=await client.auth.getUser(token)
     if(authError||!user)throw Error('Invalid session')
     const ctx=await context(user.id),id=user.id
+    if(ctx.actor.job_role==='Vendor')return reply({error:'This action requires a Talview account'},403)
     if(action==='shift_handover') return reply(await shiftHandover(ctx))
     if(action==='bootstrap'){
       const [customers,recipients]=await Promise.all([

@@ -150,6 +150,7 @@ Deno.serve(async (req: Request) => {
     const validRoles = async (value: unknown) => {
       const roles = Array.isArray(value) ? value.map(String) : []
       const workRoles = roles.filter(r => r !== 'User Admin')
+      if (roles.includes('Vendor') && roles.includes('User Admin')) throw new Error('Vendor accounts cannot have User Admin access')
       if (!roles.length || roles.length > 2 || workRoles.length !== 1 || roles.some(r => !r || r.length > 80) || new Set(roles).size !== roles.length)
         throw new Error('Choose one work role and optionally add User Admin')
       const { data, error } = await serviceClient().from('Work_log_roles').select('name,is_access_role').in('name', roles)
@@ -189,7 +190,8 @@ Deno.serve(async (req: Request) => {
       if (moduleRows.error) throw moduleRows.error
       if (grants.error) throw grants.error
       const granted = new Set((grants.data ?? []).map(g => g.module_key))
-      const modules = (moduleRows.data ?? []).filter(m => granted.has(m.key))
+      const modules = (moduleRows.data ?? []).filter(m => granted.has(m.key) &&
+        (profile.job_role !== 'Vendor' || m.key === 'proctor_management'))
       const trackers = modules.filter(m => MODULE_TABLES[m.key])
       const selected = trackers.some(m => m.key === moduleKey) ? moduleKey : trackers[0]?.key ?? null
       const initial = selected ? await (async () => {
@@ -204,6 +206,8 @@ Deno.serve(async (req: Request) => {
         sessions: initial?.sessions ?? [], serverNow: initial?.serverNow ?? new Date().toISOString(),
       })
     }
+    if ((await ownProfile()).job_role === 'Vendor') throw new Error('This action requires a Talview account')
+
     if (action === 'module_bootstrap') {
       await assertTracker()
       return json(await moduleBootstrap())
@@ -633,6 +637,7 @@ Deno.serve(async (req: Request) => {
       const name = String(args.name ?? '')
       const rank = Number(args.rank)
       if (!Number.isInteger(rank) || rank < 1 || rank > 9999) throw new Error('Tier must be from 1 to 9999')
+      if (name === 'Vendor') throw new Error('Vendor is an external account role')
       const roleTiers = await tiers()
       if (!roleTiers.has(name)) throw new Error('Choose a work role')
       roleTiers.set(name, rank)
@@ -653,6 +658,8 @@ Deno.serve(async (req: Request) => {
       const displayName = String(args.displayName ?? '').trim()
       const roles = await validRoles(args.roles)
       const modules = args.modules === undefined ? null : await validModules(args.modules)
+      if (roles.includes('Vendor') && modules?.some(key => key !== 'proctor_management'))
+        throw new Error('Vendor accounts can only receive Proctor Management access')
       if (!displayName || displayName.length > 120) throw new Error('Enter a name of 1–120 characters')
       const { data: people, error: peopleError } = await admin.from('adhoc_profiles')
         .select('id,active,display_name,job_roles,job_role,manager_id,tree_placed')
@@ -782,7 +789,9 @@ Deno.serve(async (req: Request) => {
       const displayName = String(args.displayName ?? '').trim()
       const password = String(args.password ?? '')
       const roles = await validRoles(args.roles ?? (args.jobRole ? [args.jobRole] : []))
-      const modules = await validModules(args.modules ?? ['ms_tracker'])
+      const modules = await validModules(args.modules ?? (roles.includes('Vendor') ? [] : ['ms_tracker']))
+      if (roles.includes('Vendor') && modules.some(key => key !== 'proctor_management'))
+        throw new Error('Vendor accounts can only receive Proctor Management access')
       const jobRole = roles.find(r => r !== 'User Admin') ?? null
       if (!/^\S+@\S+\.\S+$/.test(email)) throw new Error('Enter a valid email address')
       if (!displayName || displayName.length > 120) throw new Error('Enter a name of 1–120 characters')
