@@ -359,6 +359,23 @@ Deno.serve(async (req: Request) => {
       if (error) throw error
       return json(data)
     }
+    if (action === 'get_editable_entry') {
+      await assertTracker()
+      const fields = 'id,updated_at,work_date,started_at,ended_at,duration_seconds,remarks,department_id,department_name,customer_id,customer_name,task_id,task_name'
+      const { data, error } = await supabase.from(tables.logs)
+        .select(moduleKey === 'reporting_tracker' ? fields + ',customer_ids,raised_by_id,raised_by_name' : fields)
+        .eq('owner_id', authData.user.id).eq('id', args.id).maybeSingle()
+      if (error) throw error
+      if (!data) throw new Error('You can only edit entries you submitted')
+      return json(data)
+    }
+    if (action === 'update_data_entry') {
+      const { error } = await supabase.rpc('worklog_edit_entry', {
+        p_module: moduleKey, p_id: args.id, p_expected_updated_at: args.expectedUpdatedAt, p_changes: args.changes,
+      })
+      if (error) throw error
+      return json({ ok: true })
+    }
     if (action === 'data_entries') {
       await assertTracker()
       const offset = Number(args.offset ?? 0)
@@ -378,13 +395,20 @@ Deno.serve(async (req: Request) => {
       })
       if (error) throw error
       const rows = (data ?? []) as ReportedEntry[]
+      const editable = new Set<string>()
+      if (!asOf && rows.length) {
+        const { data: owned, error: ownershipError } = await supabase.from(tables.logs).select('id')
+          .eq('owner_id', authData.user.id).in('id', rows.map(row => row.id))
+        if (ownershipError) throw ownershipError
+        for (const entry of owned ?? []) editable.add(entry.id)
+      }
       return json(rows.map(row => ({
         id: row.id, date: row.work_date, loggedAt: row.created_at,
         owner: row.owner_name,
         department: row.department_name, customer: row.customer_name, task: row.task_name,
         raisedBy: row.raised_by_name ?? null,
         startedAt: row.started_at, stoppedAt: row.ended_at,
-        seconds: row.duration_seconds, remarks: row.remarks,
+        seconds: row.duration_seconds, remarks: row.remarks, editable: editable.has(row.id),
       })))
     }
     if (action === 'activity') {

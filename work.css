@@ -126,3 +126,11 @@
 .reporting-customer-options label span {
   overflow-wrap: anywhere;
 }
+
+#entryEditor {
+  width: min(100% - 28px, 540px);
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+}
+#entryEditorCustomersSummary { overflow-wrap: anywhere; }
+.entries-table .entry-edit-button { padding: 6px 10px; font-size: 12px; }

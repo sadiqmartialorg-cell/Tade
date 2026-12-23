@@ -43,7 +43,7 @@
 .view-actions{display:flex;align-items:center;justify-content:flex-end;gap:12px;min-height:40px;margin:0 0 12px;flex-wrap:wrap}
 #users .users-page-heading{justify-content:flex-end}
 @media(max-width:720px){.workspace{padding:12px}.workspace-toolbar{align-items:flex-start}.workspace-toolbar .tabs{gap:3px}.workspace-toolbar .tabs button{padding:8px 9px}.view-actions{justify-content:flex-start}}
-</style><link rel="stylesheet" href="./board.css"><link rel="stylesheet" href="./work.css?v=reporting-customers"><link rel="stylesheet" href="./settings.css"><link rel="stylesheet" href="./users.css"><link rel="stylesheet" href="./operations.css?v=roster-extra-icon"><link rel="stylesheet" href="./roster-shifts.css"></head><body>
+</style><link rel="stylesheet" href="./board.css"><link rel="stylesheet" href="./work.css?v=edit-submitted-entries"><link rel="stylesheet" href="./settings.css"><link rel="stylesheet" href="./users.css"><link rel="stylesheet" href="./operations.css?v=roster-extra-icon"><link rel="stylesheet" href="./roster-shifts.css"></head><body>
 <main id="login" class="panel single login"><h1>Talview WorkLog</h1><p class="sub">Sign in to WorkLog Workspace.</p><form id="loginForm"><div class="field"><label>Email</label><input id="loginEmail" type="email" required autocomplete="username"></div><div class="field"><label>Password</label><input id="loginPassword" type="password" required autocomplete="current-password"></div><button id="loginButton">Sign in</button><div id="loginError" class="error"></div></form></main>
 <main id="app" class="shell app-shell" hidden>
 <aside class="sidebar"><div class="sidebar-brand"><span class="worklog-mark" aria-hidden="true">W</span><span>WorkLog</span></div><nav class="sidebar-nav primary-nav" aria-label="WorkLog modules"><button id="trackerNav" class="nav-button primary-nav-button active" onclick="openTracker('ms_tracker')">◉ &nbsp; MS Tracker</button><button id="reportingNav" class="nav-button primary-nav-button" onclick="openTracker('reporting_tracker')">▣ &nbsp; Reporting Tracker</button><button id="dailyNav" class="nav-button primary-nav-button" onclick="openDaily()">☑ &nbsp; Daily Activity</button><button id="rosterNav" class="nav-button primary-nav-button" onclick="openRoster()">▦ &nbsp; Roster</button><button id="usersNav" class="nav-button primary-nav-button" onclick="openUsers()">♙ &nbsp; Users</button></nav><div class="sidebar-spacer"></div><div class="side-user"><b id="sideName"></b><span id="sideRole"></span></div><button class="secondary" onclick="signOut()">Sign out</button></aside>
@@ -63,6 +63,17 @@
 <section class="panel"><h2>Task Runner</h2><p class="sub">Start as many timers as you need. They continue through refresh, closed tabs, and sign-out until you pause or stop them.</p><div id="runners" class="runner-list"></div><button id="addRunnerButton" class="add" onclick="addRunner()">＋ Start New Timer</button><p class="hint">Start, pause, resume, and stop times are saved in Supabase. The clocks on this page update locally without database polling.</p></section></div></section>
 <section id="dashboard" class="view"><div class="view-actions"><div class="dashboard-filter"><label for="dashboardRange">Period</label><select id="dashboardRange" onchange="loadDashboard()"><option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option><option value="90">Last 90 days</option><option value="all">All time</option></select></div></div><div id="dashboardContent" aria-live="polite">Loading…</div></section>
 <section id="dataEntries" class="view"><div class="view-actions"><button id="entriesDownloadButton" type="button" onclick="downloadDataEntries()">Download CSV</button></div><section class="panel entries-panel"><form id="entriesFilterForm" class="entries-filters" onsubmit="applyEntriesFilter(event)"><div class="field"><label for="entriesFrom">From</label><input id="entriesFrom" type="date"></div><div class="field"><label for="entriesTo">To</label><input id="entriesTo" type="date"></div><button type="submit" class="secondary">Apply dates</button><button type="button" class="secondary" onclick="clearEntriesFilter()">Clear</button></form><p class="hint">Leave dates blank to see all accessible entries. The download uses the applied date range.</p><p id="entriesError" class="error" role="alert"></p><div id="entriesContent" class="entries-scroll" role="region" aria-label="Logged work entries" tabindex="0">Open this tab to load entries.</div><div class="entries-pagination"><span id="entriesStatus" aria-live="polite"></span><div><button id="entriesPrevious" type="button" class="secondary" onclick="changeEntriesPage(-1)" disabled>Previous</button><button id="entriesNext" type="button" class="secondary" onclick="changeEntriesPage(1)" disabled>Next</button></div></div></section></section>
+<dialog id="entryEditor" class="ops-dialog" aria-labelledby="entryEditorTitle">
+  <form id="entryEditorForm">
+    <h3 id="entryEditorTitle">Edit submitted entry</h3>
+    <div id="entryEditorFields"></div>
+    <p id="entryEditorError" class="error" role="alert"></p>
+    <div class="form-actions">
+      <button id="entryEditorSave" type="submit" disabled>Save changes</button>
+      <button id="entryEditorCancel" type="button" class="secondary">Cancel</button>
+    </div>
+  </form>
+</dialog>
 <section id="settings" class="view"><div class="panel"><div class="settings-grid">
   <section class="panel setting-card"><h3>Departments</h3><form id="departmentForm" onsubmit="saveSetting(event,'departments')"><div class="field"><label for="departmentName">Add department</label><input id="departmentName" maxlength="120" required placeholder="Department name"></div><button>Add department</button></form><div class="setting-list-toolbar"><span id="departmentCount" class="setting-count"></span><input id="departmentSearch" type="search" placeholder="Find department" aria-label="Find department" oninput="filterSettingList('departments')"></div><div id="departmentSettings" class="setting-list" role="region" aria-label="Departments list" tabindex="0"></div></section>
   <section class="panel setting-card"><h3>Customers</h3><form id="customerForm" onsubmit="saveSetting(event,'customers')"><div class="field"><label for="customerName">Add customer</label><input id="customerName" maxlength="120" required placeholder="Customer name"></div><button>Add customer</button></form><div class="setting-list-toolbar"><span id="customerCount" class="setting-count"></span><input id="customerSearch" type="search" placeholder="Find customer" aria-label="Find customer" oninput="filterSettingList('customers')"></div><div id="customerSettings" class="setting-list" role="region" aria-label="Customers list" tabindex="0"></div></section>
@@ -388,7 +399,7 @@ $('department').addEventListener('change',()=>{
   if(activeModule==='reporting_tracker'&&selectedRequester&&selectedRequester.department_id!==$('department').value)resetRequester();
 });
 function selectedReportingCustomers(){
-  return Array.from($('reportingCustomerOptions').querySelectorAll('input:checked'),option=>option.value);
+  return selectedCustomerIds($('reportingCustomerOptions'));
 }
 function updateReportingCustomerSummary(){
   const selected=selectedReportingCustomers();
@@ -397,20 +408,27 @@ function updateReportingCustomerSummary(){
   summary.textContent=names.length?names.slice(0,2).join(', ')+(names.length>2?` +${names.length-2} more`:''):'Select customers…';
   summary.title=names.join(', ');
 }
-function filterReportingCustomers(){
-  const query=$('reportingCustomerSearch').value.trim().toLocaleLowerCase();
+function selectedCustomerIds(options){
+  return Array.from(options.querySelectorAll('input:checked'),option=>option.value);
+}
+function filterCustomerOptions(options,empty,search){
+  const query=search.trim().toLocaleLowerCase();
   let hasMatches=false;
-  for(const option of $('reportingCustomerOptions').children){
+  for(const option of options.children){
     option.hidden=!option.textContent.trim().toLocaleLowerCase().includes(query);
     hasMatches=hasMatches||!option.hidden;
   }
-  $('reportingCustomerEmpty').hidden=hasMatches;
+  empty.hidden=hasMatches;
 }
-function renderReportingCustomers(customers){
-  const selected=new Set(selectedReportingCustomers());
-  const options=$('reportingCustomerOptions');
+function renderCustomerOptions(options,customers,selected){
   options.innerHTML=customers.map(customer=>`<label><input type="checkbox" value="${esc(customer.id)}"><span>${esc(customer.name)}</span></label>`).join('');
   for(const option of options.querySelectorAll('input'))option.checked=selected.has(option.value);
+}
+function filterReportingCustomers(){
+  filterCustomerOptions($('reportingCustomerOptions'),$('reportingCustomerEmpty'),$('reportingCustomerSearch').value);
+}
+function renderReportingCustomers(customers){
+  renderCustomerOptions($('reportingCustomerOptions'),customers,new Set(selectedReportingCustomers()));
   updateReportingCustomerSummary();
   filterReportingCustomers();
 }
@@ -521,11 +539,150 @@ const ENTRIES_PAGE_SIZE=50;
 let entriesPage=0,entriesFilters={from:'',to:''},entriesExportBusy=false;
 function renderDataEntries(rows,page){
   const visible=rows.slice(0,ENTRIES_PAGE_SIZE),hasMore=rows.length>ENTRIES_PAGE_SIZE;
+  const hasEditable=visible.some(row=>row.editable);
   const raised=activeModule==='reporting_tracker';
-  $('entriesContent').innerHTML=visible.length?`<table class="entries-table"><thead><tr><th>Work date</th><th>Person</th>${raised?'<th>Requirement raised by</th>':''}<th>Department</th><th>Customer</th><th>Task</th><th>Started at</th><th>Stopped at</th><th>Duration</th><th>Remarks</th></tr></thead><tbody>${visible.map(row=>`<tr><td>${esc(row.date)}</td><td>${esc(row.owner)}</td>${raised?`<td>${esc(row.raisedBy||'—')}</td>`:''}<td>${esc(row.department)}</td><td>${esc(row.customer)}</td><td class="entries-task" title="${esc(row.task)}">${esc(row.task)}</td><td>${esc(formatTimestamp(row.startedAt)||'—')}</td><td>${esc(formatTimestamp(row.stoppedAt)||'—')}</td><td class="entries-duration">${duration(row.seconds)}</td><td class="entries-remarks">${row.remarks?`<details><summary>View</summary><span>${esc(row.remarks)}</span></details>`:'—'}</td></tr>`).join('')}</tbody></table>`:'<div class="empty">No entries in this date range.</div>';
+  $('entriesContent').innerHTML=visible.length?`<table class="entries-table"><thead><tr><th>Work date</th><th>Person</th>${raised?'<th>Requirement raised by</th>':''}<th>Department</th><th>Customer</th><th>Task</th><th>Started at</th><th>Stopped at</th><th>Duration</th><th>Remarks</th>${hasEditable?'<th>Actions</th>':''}</tr></thead><tbody>${visible.map(row=>`<tr><td>${esc(row.date)}</td><td>${esc(row.owner)}</td>${raised?`<td>${esc(row.raisedBy||'—')}</td>`:''}<td>${esc(row.department)}</td><td>${esc(row.customer)}</td><td class="entries-task" title="${esc(row.task)}">${esc(row.task)}</td><td>${esc(formatTimestamp(row.startedAt)||'—')}</td><td>${esc(formatTimestamp(row.stoppedAt)||'—')}</td><td class="entries-duration">${duration(row.seconds)}</td><td class="entries-remarks">${row.remarks?`<details><summary>View</summary><span>${esc(row.remarks)}</span></details>`:'—'}</td>${hasEditable?`<td>${row.editable?`<button type="button" class="secondary entry-edit-button" data-edit-entry="${esc(row.id)}">Edit</button>`:''}</td>`:''}</tr>`).join('')}</tbody></table>`:'<div class="empty">No entries in this date range.</div>';
   $('entriesStatus').textContent=visible.length?`Showing ${page*ENTRIES_PAGE_SIZE+1}–${page*ENTRIES_PAGE_SIZE+visible.length}`:'No entries';
   $('entriesPrevious').disabled=page===0;$('entriesNext').disabled=!hasMore;
 }
+let entryEditing=null;
+const entryDialog=$('entryEditor');
+const editEntryForm=$('entryEditorForm');
+const entryEditorError=$('entryEditorError');
+const entryEditorSave=$('entryEditorSave');
+const entryEditorCancel=$('entryEditorCancel');
+
+function entryLookup(label,name,items,id,savedName){
+  const savedOption=items.some(item=>item.id===id);
+  return `<label class="field">${label}<select name="${name}" ${savedOption?'required':''}>
+    <option value="">${esc(!savedOption&&savedName?savedName+' (saved)':'Choose '+label.toLowerCase())}</option>
+    ${items.map(item=>`<option value="${esc(item.id)}" ${item.id===id?'selected':''}>${esc(item.name)}</option>`).join('')}
+    </select></label>`;
+}
+function renderEntryEditor(state,entry){
+  const reporting=state.module==='reporting_tracker';
+  const customers=configs.customers||[];
+  const currentCustomers=entry.customer_ids??(entry.customer_id?[entry.customer_id]:[]);
+  state.entry=entry;
+  state.startedAt=entry.started_at?localDateTimeValue(entry.started_at):'';
+  state.stoppedAt=entry.ended_at?localDateTimeValue(entry.ended_at):'';
+  const fields=$('entryEditorFields');
+  fields.innerHTML=`
+    ${reporting?entryLookup('Requirement raised by','raisedById',configs.people||[],entry.raised_by_id,entry.raised_by_name):
+      entryLookup('Department','departmentId',configs.departments||[],entry.department_id,entry.department_name)}
+    ${reporting?`<details class="reporting-customer-picker"><summary id="entryEditorCustomersSummary">Customers</summary>
+      <div class="reporting-customer-panel">
+        <input type="search" id="entryEditorCustomerSearch" placeholder="Find a customer" aria-label="Find a customer" autocomplete="off">
+        <div id="entryEditorCustomerOptions" class="reporting-customer-options" role="group" aria-label="Customer options"></div>
+        <p id="entryEditorCustomersEmpty" class="hint" hidden>No customers match your search.</p>
+        ${currentCustomers.some(id=>!customers.some(customer=>customer.id===id))||!currentCustomers.length?
+          `<p class="hint">Saved customers: ${esc(entry.customer_name)}. Changing the selection uses the active customer list.</p>`:''}
+      </div></details>`:
+      entryLookup('Customer','customerId',customers,entry.customer_id,entry.customer_name)}
+    ${entryLookup('Task','taskId',configs.tasks||[],entry.task_id,entry.task_name)}
+    <label class="field">Work date<input name="workDate" type="date" value="${esc(entry.work_date)}" required></label>
+    <div class="row">
+      <label class="field">Started at<input name="startedAt" type="datetime-local" step="1" value="${esc(state.startedAt)}"></label>
+      <label class="field">Stopped at<input name="stoppedAt" type="datetime-local" step="1" value="${esc(state.stoppedAt)}"></label>
+    </div>
+    <p class="hint">Logged duration is ${esc(duration(entry.duration_seconds))}. Changing the times recalculates it and keeps any recorded pauses.</p>
+    <label class="field">Remarks<textarea name="remarks">${esc(entry.remarks)}</textarea></label>`;
+  state.startedAt=editEntryForm.elements.startedAt.value;
+  state.stoppedAt=editEntryForm.elements.stoppedAt.value;
+  if(reporting){
+    const options=$('entryEditorCustomerOptions');
+    const search=$('entryEditorCustomerSearch');
+    renderCustomerOptions(options,customers,new Set(currentCustomers));
+    state.customerSelection=selectedCustomerIds(options);
+    const updateSummary=()=>{
+      const selected=selectedCustomerIds(options);
+      const names=customers.filter(customer=>selected.includes(customer.id)).map(customer=>customer.name);
+      const unchanged=JSON.stringify(selected)===JSON.stringify(state.customerSelection);
+      $('entryEditorCustomersSummary').textContent=unchanged?'Customers · '+entry.customer_name:
+        names.length?'Customers · '+names.join(', '):'Select customers';
+    };
+    updateSummary();
+    options.addEventListener('change',updateSummary);
+    search.addEventListener('input',()=>filterCustomerOptions(options,$('entryEditorCustomersEmpty'),search.value));
+    search.addEventListener('keydown',event=>{if(event.key==='Enter')event.preventDefault();});
+    filterCustomerOptions(options,$('entryEditorCustomersEmpty'),'');
+  }
+  entryEditorSave.disabled=false;
+  fields.querySelector('select')?.focus();
+}
+
+$('entriesContent').addEventListener('click',async event=>{
+  const button=event.target.closest('button[data-edit-entry]');
+  if(!button||entryDialog.open)return;
+  const state={id:button.dataset.editEntry,module:activeModule,busy:false,button};
+  entryEditing=state;
+  entryEditorError.textContent='';
+  entryEditorSave.disabled=true;
+  entryEditorCancel.disabled=false;
+  $('entryEditorFields').textContent='Loading entry…';
+  entryDialog.showModal();
+  try{
+    const entry=await api('get_editable_entry',{id:state.id,module:state.module});
+    if(entryEditing===state&&entryDialog.open)renderEntryEditor(state,entry);
+  }catch(error){
+    if(entryEditing===state&&entryDialog.open){
+      $('entryEditorFields').replaceChildren();
+      entryEditorError.textContent=error.message;
+    }
+  }
+});
+entryEditorCancel.addEventListener('click',()=>entryDialog.close());
+entryDialog.addEventListener('cancel',event=>{if(entryEditing?.busy)event.preventDefault();});
+entryDialog.addEventListener('close',()=>{
+  if(entryDialog.open)return;
+  const button=entryEditing?.button;
+  entryEditing=null;
+  if(button?.isConnected)button.focus();
+});
+editEntryForm.addEventListener('submit',async event=>{
+  event.preventDefault();
+  const state=entryEditing;
+  if(!state?.entry||state.busy)return;
+  const {entry}=state,values=Object.fromEntries(new FormData(editEntryForm));
+  const changes={};
+  entryEditorError.textContent='';
+  try{
+    if(values.workDate!==entry.work_date)changes.workDate=values.workDate;
+    if(values.remarks!==(entry.remarks||''))changes.remarks=values.remarks;
+    const startChanged=values.startedAt!==state.startedAt,stopChanged=values.stoppedAt!==state.stoppedAt;
+    if(startChanged||stopChanged){
+      const start=new Date((startChanged?values.startedAt:entry.started_at)||'');
+      const stop=new Date((stopChanged?values.stoppedAt:entry.ended_at)||'');
+      if(!Number.isFinite(start.getTime())||!Number.isFinite(stop.getTime())||stop<=start||stop.getTime()>Date.now()+60000)
+        throw Error('Enter completed start and stop times.');
+      if(startChanged)changes.startedAt=start.toISOString();
+      if(stopChanged)changes.stoppedAt=stop.toISOString();
+    }
+    const fields=state.module==='reporting_tracker'?
+      [['raisedById','raised_by_id'],['taskId','task_id']]:
+      [['departmentId','department_id'],['customerId','customer_id'],['taskId','task_id']];
+    for(const [field,key] of fields){
+      if(values[field]&&values[field]!==entry[key])changes[field]=values[field];
+    }
+    if(state.module==='reporting_tracker'){
+      const selected=selectedCustomerIds($('entryEditorCustomerOptions'));
+      if(JSON.stringify(selected)!==JSON.stringify(state.customerSelection)){
+        if(!selected.length)throw Error('Choose at least one customer.');
+        changes.customerIds=selected;
+      }
+    }
+    if(!Object.keys(changes).length){entryDialog.close();return;}
+    state.busy=true;entryEditorSave.disabled=true;entryEditorCancel.disabled=true;
+    await api('update_data_entry',{module:state.module,id:state.id,expectedUpdatedAt:entry.updated_at,changes});
+    invalidatePagePrefix(`entries:${state.module}:`);
+    invalidatePagePrefix(`dashboard:${state.module}:`);
+    entryDialog.close();
+    toast('Entry updated.');
+    if(activeModule===state.module&&$('dataEntries').classList.contains('active'))await loadDataEntries(entriesPage);
+  }catch(error){entryEditorError.textContent=error.message;}
+  finally{state.busy=false;entryEditorSave.disabled=false;entryEditorCancel.disabled=false;}
+});
+
 async function loadDataEntries(page=0){
   page=Math.max(0,Math.floor(Number(page)||0));entriesPage=page;
   showView('dataEntries',$('entriesTab'));$('entriesError').textContent='';
