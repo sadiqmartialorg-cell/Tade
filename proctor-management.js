@@ -299,10 +299,12 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
   const sheetCustomers=()=>context.ms_customers||[];
   function slotRow(r={},duplicate=false){
     const zone=r.timezone||'Asia/Kolkata';
+    const [date='',time='']=duplicate?[]:(r.local_start||localInput(r.starts_at,zone)).split('T');
     const names=sheetCustomers();
     const current=r.id&&!duplicate&&r.customer&&!names.includes(r.customer)?[r.customer]:[];
     return `<div class="pm-slot" data-slot>
-      ${field('Start time'+(zone==='Asia/Kolkata'?' (IST)':' ('+zone+')'),`<input type="datetime-local" name="local_start" required value="${duplicate?'':html(r.local_start||localInput(r.starts_at,zone))}">`)}
+      ${field('Date',`<input type="date" name="start_date" required value="${html(date)}">`)}
+      ${field('Start time'+(zone==='Asia/Kolkata'?' (IST)':' ('+zone+')'),`<input type="time" name="start_time" required value="${html(time)}">`)}
       ${field('Customer name',`<select name="customer" required>${option('','Select customer…')}${[...current,...names].map(name=>option(name,name,name===r.customer)).join('')}</select>`)}
       ${field('Count',`<input type="number" name="required" min="1" max="10000" required value="${html(r.required??1)}">`)}
       ${field('Allocation',`<select name="mode"${r.state==='open'&&!duplicate?' disabled':''}>${option('shared','Shared',r.mode!=='fixed')}${option('fixed','Fixed',r.mode==='fixed')}</select>`)}
@@ -334,7 +336,7 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
   function slotImport(){
     showDialog('Import requirements',`
       ${button('Download template','slot-template')}
-      <p class="hint">One row per slot. Use a date and start time in IST, e.g. 23 Dec 2027 01:00 PM. Select Fixed or Shared.</p>
+      <p class="hint">Enter the date and start time in separate columns, e.g. 23 Dec 2027 and 01:00 PM IST. Use Fixed or Shared for allocation.</p>
       ${field('Requirements CSV','<input name="file" type="file" accept=".csv,text/csv" required>')}`,
       'read-slots','Review rows');
   }
@@ -342,16 +344,17 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
     const [head,...rows]=parseProctorRows(text);
     const columns=head?.map(key=>key.toLowerCase())||[];
     if(!['start time','customer name','count','allocation'].every(key=>columns.includes(key)))
-      throw new Error('Use the four columns in the requirements template.');
+      throw new Error('Use the column headers in the requirements template.');
     if(!rows.length||rows.length>300) throw new Error('Import between 1 and 300 requirements at a time.');
     const customers=new Map(sheetCustomers().map(name=>[name.toLowerCase(),name]));
     return rows.map((row,i)=>{
       const get=key=>row[columns.indexOf(key)]||'';
       const customer=customers.get(get('customer name').toLowerCase());
-      const local_start=parseSlotStart(get('start time'));
+      // Previously downloaded templates combined the date and time in Start time.
+      const local_start=parseSlotStart(columns.includes('date')?get('date')+' '+get('start time'):get('start time'));
       const mode=get('allocation').toLowerCase(), required=get('count');
       if(!customer) throw new Error(`Row ${i+2} — choose an active MS Tracker customer.`);
-      if(!local_start) throw new Error(`Row ${i+2} — use a date and start time such as 23 Dec 2027 01:00 PM IST.`);
+      if(!local_start) throw new Error(`Row ${i+2} — check the date and start time, e.g. 23 Dec 2027 and 01:00 PM IST.`);
       if(!/^[1-9]\d{0,4}$/.test(required)||Number(required)>10000) throw new Error(`Row ${i+2} — enter a count from 1 to 10,000.`);
       if(!['fixed','shared'].includes(mode)) throw new Error(`Row ${i+2} — enter Fixed or Shared.`);
       return {customer,local_start,required,mode};
@@ -359,12 +362,15 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
   }
   async function saveSlots(form,args){
     const rows=[...form.querySelectorAll('[data-slot]')].map(row=>({
-      local_start:row.querySelector('[name=local_start]').value,
+      local_start:row.querySelector('[name=start_date]').value+'T'+row.querySelector('[name=start_time]').value,
       customer:row.querySelector('[name=customer]').value,
       required:row.querySelector('[name=required]').value,
       mode:row.querySelector('[name=mode]').value,
     }));
-    if(rows.length===1) return change('save_requirement',{...args,...rows[0]});
+    if(rows.length===1) {
+      const {start_date,start_time,...details}=args;
+      return change('save_requirement',{...details,...rows[0]});
+    }
     const result=await call('quick_requirements',{rows});
     dialog.close();
     toast(`${result.length} drafts saved`);
@@ -641,20 +647,21 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
         const rows=$('pmSlotRows');
         if(rows.children.length>=300) throw Error('Save this batch before adding more rows.');
         const last=rows.lastElementChild;
-        rows.insertAdjacentHTML('beforeend',slotRow({customer:last.querySelector('[name=customer]').value,
+        rows.insertAdjacentHTML('beforeend',slotRow({local_start:last.querySelector('[name=start_date]').value,
+          customer:last.querySelector('[name=customer]').value,
           mode:last.querySelector('[name=mode]').value,required:last.querySelector('[name=required]').value}));
         redrawSlotActions();
-        rows.lastElementChild.querySelector('input').focus();
+        rows.lastElementChild.querySelector(last.querySelector('[name=start_date]').value?'[name=start_time]':'[name=start_date]').focus();
       } else if(command==='remove-slot'){
         if($('pmSlotRows').children.length>1) control.closest('[data-slot]').remove();
         redrawSlotActions();
       } else if(command==='import-slots'){
-        if(dialog.open&&[...dialog.querySelectorAll('[name=local_start],[name=customer]')].some(x=>x.value)
+        if(dialog.open&&[...dialog.querySelectorAll('[name=start_date],[name=start_time],[name=customer]')].some(x=>x.value)
           &&!window.confirm('Replace the current unsaved rows with a CSV import?')) return;
         slotImport();
       } else if(command==='slot-template'){
-        download('worklog-requirements.csv',[['Start time','Customer name','Count','Allocation'],
-          [localInput(Date.now()+86400000,'Asia/Kolkata').slice(0,10)+' 13:00',sheetCustomers()[0]||'',1,'Shared']]);
+        download('worklog-requirements.csv',[['Date','Start time','Customer name','Count','Allocation'],
+          [localInput(Date.now()+86400000,'Asia/Kolkata').slice(0,10),'01:00 PM',sheetCustomers()[0]||'',1,'Shared']]);
       } else if(command==='directory-template'){
         download('worklog-proctors.csv',[['Name','Email','Vendor','Active','Certifications'],
           ['Example Proctor','replace-me@example.test',context.vendors.find(v=>v.active&&!v.internal)?.code||'','Yes',sheetCustomers().slice(0,2).join('|')]]);

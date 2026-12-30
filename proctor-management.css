@@ -38,8 +38,9 @@
   .pm-vendor-row { grid-template-columns: minmax(100px, 1fr) 70px; }
   .pm-vendor-row small { grid-column: 1/-1; }
 }
+#pmDialog:has(#pmSlotRows) { width: min(870px, calc(100vw - 30px)); }
 #pmSlotRows { max-height: 54vh; overflow: auto; margin: 12px 0; }
-.pm-slot { display: grid; grid-template-columns: minmax(195px, 1.35fr) minmax(140px, 1.05fr) minmax(78px, .52fr) minmax(102px, .72fr) auto; align-items: end; gap: 8px; padding: 8px 2px; }
+.pm-slot { display: grid; grid-template-columns: minmax(154px, 1fr) minmax(137px, .9fr) minmax(150px, 1.3fr) minmax(76px, .5fr) minmax(104px, .75fr) auto; align-items: end; gap: 8px; padding: 8px 2px; }
 .pm-slot + .pm-slot { border-top: 1px solid var(--line); }
 #pmDialog .pm-slot .field { margin: 0; min-width: 0; }
 #pmDialog .pm-slot .field > span { font-weight: 700; display: block; margin-bottom: 6px; }
@@ -47,7 +48,7 @@
 .pm-remove-row { height: 42px; padding: 6px 10px; }
 .pm-extra { margin: 14px 0; }
 .pm-extra summary { cursor: pointer; font-weight: 600; }
-@media(max-width: 710px) {
+@media(max-width: 765px) {
   .pm-slot { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-  .pm-slot .field:first-child { grid-column: 1 / -1; }
+  .pm-slot .field:nth-child(3) { grid-column: 1 / -1; }
 }

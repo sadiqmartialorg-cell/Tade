@@ -22,8 +22,13 @@ export function createClient() {
       if(action==='context') return {data:{vendor,manage:!vendor,customers:['GMAT','Reporting only'],ms_customers:['GMAT','Learnosity'],accounts:[],vendors:vendor?[]:[
         {id:vendorId,name:'Sai',code:'SAI',contacts:[],active:true,internal:false}]}};
       if(action==='vendor_options') return {data:{vendors:[{id:vendorId,name:'Sai'}],links:{}}};
+      if(action==='save_requirement'&&args.id===id&&args.local_start==='2031-06-04T00:15'&&args.timezone==='Asia/Kolkata') {
+        localStorage.setItem('worklog-slot-saved','yes');
+        return {data:{id}};
+      }
       if(action==='quick_requirements') {
-        if(args.rows.length!==2||args.rows[0].mode!=='fixed'||args.rows[1].customer!=='Learnosity'||args.rows[0].required!=='2')
+        if(args.rows.length!==2||args.rows[0].local_start!=='2095-04-22T13:00'||args.rows[1].local_start!=='2095-04-22T14:00'
+          ||args.rows[0].mode!=='fixed'||args.rows[1].customer!=='Learnosity'||args.rows[0].required!=='2')
           return {error:{message:'Invalid save payload'}};
         localStorage.setItem('worklog-test-rows','2');
         return {data:[{id},{id:vendorId}]};
@@ -53,21 +58,46 @@ window.addEventListener('DOMContentLoaded',async()=>{
     await delay();
   }
   try {
+    if(role==='slots'){
+      const dlg=document.querySelector('#pmDialog');
+      await click('Import CSV');
+      const file=new DataTransfer();
+      file.items.add(new File(['Date,Start time,Customer name,Count,Allocation\r\n23 Dec 2095,01:00 PM,GMAT,2,Fixed\r\n24/12/2095,00:05,Learnosity,3,Shared'], 'requirements.csv',{type:'text/csv'}));
+      dlg.querySelector('[name=file]').files=file.files;
+      await click('Review rows');
+      const rows=dlg.querySelectorAll('[data-slot]');
+      check(rows.length===2&&rows[0].querySelector('[name=start_date]').value==='2095-12-23'
+        &&rows[0].querySelector('[name=start_time]').value==='13:00'&&rows[1].querySelector('[name=start_time]').value==='00:05','Split date/time import failed');
+      await click('Close');
+      await click('TV-001');
+      await click('Edit');
+      const date=dlg.querySelector('[name=start_date]'),time=dlg.querySelector('[name=start_time]');
+      check(date.value==='2031-06-03'&&time.value==='09:00','Expected original IST start on edit');
+      date.value='2031-06-04';
+      time.value='00:15';
+      localStorage.removeItem('worklog-slot-saved');
+      await click('Save requirement');
+      check(localStorage.getItem('worklog-slot-saved')==='yes','Edited slot missing');
+      document.body.setAttribute('data-pm-test','PASS');
+      return;
+    }
     if(role==='quick'){
       localStorage.removeItem('worklog-test-rows');
       await click('New requirement');
       const dlg=document.querySelector('#pmDialog');
       const first=dlg.querySelector('[data-slot]');
-      check(first.querySelectorAll('input,select').length===4,'Expected four visible controls');
+      check(first.querySelectorAll('input,select').length===5,'Expected separate date and time controls');
       check(!first.querySelector('select[name=customer]').textContent.includes('Reporting only'),'Reporting customer mixed into list');
-      first.querySelector('[name=local_start]').value='2095-04-22T13:00';
+      first.querySelector('[type=date][name=start_date]').value='2095-04-22';
+      first.querySelector('[type=time][name=start_time]').value='13:00';
       first.querySelector('[name=customer]').value='GMAT';
       first.querySelector('[name=required]').value=2;
       first.querySelector('[name=mode]').value='fixed';
       await click('+ Add row');
       const next=dlg.querySelectorAll('[data-slot]')[1];
       check(next.querySelector('[name=customer]').value==='GMAT','Row defaults missing');
-      next.querySelector('[name=local_start]').value='2095-04-22T14:00';
+      check(next.querySelector('[name=start_date]').value==='2095-04-22'&&!next.querySelector('[name=start_time]').value,'Carry forward the date only');
+      next.querySelector('[name=start_time]').value='14:00';
       next.querySelector('[name=customer]').value='Learnosity';
       await click('Save 2 drafts');
       check(localStorage.getItem('worklog-test-rows')==='2','Bulk entry failed '+dlg.textContent);
