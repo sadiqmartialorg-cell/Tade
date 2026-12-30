@@ -147,6 +147,14 @@ Deno.serve(async (req: Request) => {
         }
       }
     }
+    const saveVendorAccount = async (id: string, displayName: string, keys: string[]) => {
+      if (!args.vendorId) throw new Error('Choose a vendor organization')
+      const { error } = await serviceClient().rpc('worklog_save_vendor_account', {
+        p_actor: authData.user.id, p_user: id, p_vendor: args.vendorId,
+        p_name: displayName, p_notify: args.vendorNotify === true, p_enabled: keys.includes('proctor_management'),
+      })
+      if (error) throw error
+    }
     const validRoles = async (value: unknown) => {
       const roles = Array.isArray(value) ? value.map(String) : []
       const workRoles = roles.filter(r => r !== 'User Admin')
@@ -670,6 +678,11 @@ Deno.serve(async (req: Request) => {
         throw new Error('You cannot remove your own User Admin access')
       const jobRole = roles.find(r => r !== 'User Admin') ?? null
       assertTreeTiers((people ?? []).map(p => p.id === id ? { ...p, job_role: jobRole } : p), await tiers())
+      if (jobRole === 'Vendor') {
+        if (!modules) throw new Error('Choose module access for the vendor account')
+        await saveVendorAccount(id, displayName, modules)
+        return json({ id, display_name: displayName, job_role: jobRole, job_roles: roles, modules })
+      }
       const { data, error } = await admin.from('adhoc_profiles')
         .update({ display_name: displayName, job_roles: roles, job_role: jobRole })
         .eq('id', id).select('id,email,display_name,job_role,job_roles,manager_id,active,tree_placed,tree_col,tree_row').single()
@@ -797,6 +810,7 @@ Deno.serve(async (req: Request) => {
       if (!displayName || displayName.length > 120) throw new Error('Enter a name of 1–120 characters')
       if (password.length < 12 || password.length > 128) throw new Error('Use an initial password of 12–128 characters')
       const admin = serviceClient()
+      if (jobRole === 'Vendor' && !args.vendorId) throw new Error('Choose a vendor organization')
       const { data: created, error: createError } = await admin.auth.admin.createUser({
         email, password, email_confirm: true, user_metadata: { full_name: displayName },
       })
@@ -811,7 +825,10 @@ Deno.serve(async (req: Request) => {
         if (cleanupError) console.error('Failed to clean up Auth user after profile creation error', cleanupError)
         throw profileError
       }
-      try { await setUserModules(created.user.id, modules) }
+      try {
+        if (jobRole === 'Vendor') await saveVendorAccount(created.user.id, displayName, modules)
+        else await setUserModules(created.user.id, modules)
+      }
       catch (moduleError) {
         const { error: cleanupError } = await admin.auth.admin.deleteUser(created.user.id)
         if (cleanupError) console.error('Failed to clean up Auth user after module grant error', cleanupError)

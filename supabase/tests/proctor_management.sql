@@ -1,6 +1,9 @@
 \set ON_ERROR_STOP on
 -- Run on a disposable database with the WorkLog migrations applied.
 begin;
+insert into public.adhoc_customers(name)
+select label from (values ('GMAC'),('GMAT'),('Learnosity'),('Synthetic local form')) fixture(label)
+where not exists(select 1 from public.adhoc_customers where name=label);
 
 create function pg_temp.pm_user(i integer) returns uuid language sql as $$
   select ('db923624-be44-4e8b-89b8-'||lpad(i::text,12,'0'))::uuid

@@ -16,10 +16,18 @@ export function createClient() {
       user:{id,name:vendor?'Synthetic vendor':'Synthetic manager',jobRole:vendor?'Vendor':'Manager',
         roles:vendor?['Vendor']:['Manager','User Admin']},modules:role==='ungranted'?[]:[module],config:{},
       sessions:[],serverNow:'2026-12-31T00:00:00Z',
-    }:{items:[],notifications:[]}})},
+    }:body.action==='list_roles'?[{name:'Vendor',rank:10000,is_access_role:false},{name:'Manager',rank:1,is_access_role:false}]
+     :body.action==='list_users'?[]:body.action==='list_modules'?[module]:{items:[],notifications:[]}})},
     rpc:async(name,{p_action:action,p_args:args})=>{
-      if(action==='context') return {data:{vendor,manage:!vendor,customers:['GMAT'],accounts:[],vendors:vendor?[]:[
+      if(action==='context') return {data:{vendor,manage:!vendor,customers:['GMAT','Reporting only'],ms_customers:['GMAT','Learnosity'],accounts:[],vendors:vendor?[]:[
         {id:vendorId,name:'Sai',code:'SAI',contacts:[],active:true,internal:false}]}};
+      if(action==='vendor_options') return {data:{vendors:[{id:vendorId,name:'Sai'}],links:{}}};
+      if(action==='quick_requirements') {
+        if(args.rows.length!==2||args.rows[0].mode!=='fixed'||args.rows[1].customer!=='Learnosity'||args.rows[0].required!=='2')
+          return {error:{message:'Invalid save payload'}};
+        localStorage.setItem('worklog-test-rows','2');
+        return {data:[{id},{id:vendorId}]};
+      }
       if(action==='list') return {data:vendor&&!booked()?[]:[summary()]};
       if(action==='detail') return {data:{...summary(),instructions:'',notes:vendor?'':'Private test note',vendors:[],
         people:booked()?[{person_id:proctor.id,name:proctor.name,reference:proctor.reference,vendor:'Sai',vendor_id:vendorId,
@@ -45,6 +53,36 @@ window.addEventListener('DOMContentLoaded',async()=>{
     await delay();
   }
   try {
+    if(role==='quick'){
+      localStorage.removeItem('worklog-test-rows');
+      await click('New requirement');
+      const dlg=document.querySelector('#pmDialog');
+      const first=dlg.querySelector('[data-slot]');
+      check(first.querySelectorAll('input,select').length===4,'Expected four visible controls');
+      check(!first.querySelector('select[name=customer]').textContent.includes('Reporting only'),'Reporting customer mixed into list');
+      first.querySelector('[name=local_start]').value='2095-04-22T13:00';
+      first.querySelector('[name=customer]').value='GMAT';
+      first.querySelector('[name=required]').value=2;
+      first.querySelector('[name=mode]').value='fixed';
+      await click('+ Add row');
+      const next=dlg.querySelectorAll('[data-slot]')[1];
+      check(next.querySelector('[name=customer]').value==='GMAT','Row defaults missing');
+      next.querySelector('[name=local_start]').value='2095-04-22T14:00';
+      next.querySelector('[name=customer]').value='Learnosity';
+      await click('Save 2 drafts');
+      check(localStorage.getItem('worklog-test-rows')==='2','Bulk entry failed '+dlg.textContent);
+      document.querySelector('#usersNav').click();await delay();
+      for(let i=0;i<30&&document.querySelector('#openCreateUserButton').disabled;i++) await delay();
+      document.querySelector('#openCreateUserButton').click();
+      const roleInput=document.querySelector('#newUserRole');
+      roleInput.value='Vendor';
+      roleInput.dispatchEvent(new Event('change',{bubbles:true}));
+      const vendorSelect=document.querySelector('#newUserVendor');
+      check(vendorSelect.required&&vendorSelect.options[1].textContent==='Sai','Vendor dropdown missing');
+      check(!document.querySelector('#newUserVendorNotify').checked&&document.querySelector('#newUserAdmin').disabled,'Wrong account preferences');
+      document.body.setAttribute('data-pm-test','PASS');
+      return;
+    }
     if(role==='internal') {
       localStorage.removeItem('worklog-pm-booked');
       await click('TV-001');
