@@ -36,6 +36,9 @@ join (select 'SAI' as code,'Synthetic Sai '||i as name,'pm-sai-'||i||'@example.t
       from generate_series(1,301) i
       union all
       select 'AVNER','Synthetic Avner '||i,'pm-avner-'||i||'@example.test' from generate_series(1,9) i) p using(code);
+insert into proctor_management.people(id,vendor_id,name,email,active,certifications)
+select pg_temp.pm_user(10),id,'Directory correction','synthetic@dummy.invalid',false,array['metro']
+from proctor_management.vendors where code='SAI';
 -- History occupies more than one page and includes rows on either side of midnight IST.
 insert into proctor_management.requirements(customer,starts_at,required,state)
 select 'Synthetic historical',date_trunc('day',now() at time zone 'Asia/Kolkata') at time zone 'Asia/Kolkata'
@@ -89,6 +92,30 @@ begin
   select jsonb_agg(jsonb_build_object('id',v->>'id','quota',7)) into members
     from jsonb_array_elements(result->'vendors') v where (v->>'internal')::boolean is false;
   perform pg_temp.pm_assert(jsonb_array_length(members)=8,'eight seeded external vendors');
+  perform pg_temp.pm_assert(jsonb_array_length(pg_temp.pm_call('directory','{"search":"Directory correction","email_status":"placeholder"}'))=1,'staff sees the imported placeholder');
+  perform pg_temp.pm_reject('update_proctor_email',jsonb_build_object('id',pg_temp.pm_user(10)),'Linked vendor account');
+  perform pg_temp.pm_as(2);
+  result:=pg_temp.pm_call('directory','{"search":"Directory correction","email_status":"placeholder"}')->0;
+  perform pg_temp.pm_assert(not result ? 'email' and (result->>'placeholder')::boolean,'no address list in vendor response');
+  result:=pg_temp.pm_call('proctor_email',result);
+  perform pg_temp.pm_assert(result->>'email'='synthetic@dummy.invalid','own record only');
+  result:=jsonb_build_object('id',result->>'id','previous_email',result->>'email','email',' Updated@Synthetic.org ',
+    'active',true,'name','Modified','certifications','[]'::jsonb,'vendor_id',avner);
+  perform pg_temp.pm_reject('update_proctor_email',result||'{"email":"fake@dummy.com"}','non-placeholder');
+  perform pg_temp.pm_reject('update_proctor_email',result||'{"email":"fake@dummy.invalid"}','non-placeholder');
+  perform pg_temp.pm_reject('update_proctor_email',result||'{"email":"bad address"}','non-placeholder');
+  perform pg_temp.pm_reject('update_proctor_email',result||'{"email":"pm-sai-1@example.test"}','non-placeholder');
+  perform pg_temp.pm_as(3);
+  perform pg_temp.pm_reject('proctor_email',result,'Proctor unavailable');
+  perform pg_temp.pm_reject('update_proctor_email',result,'Proctor unavailable');
+  perform pg_temp.pm_as(2);
+  perform pg_temp.pm_call('update_proctor_email',result);
+  perform pg_temp.pm_reject('update_proctor_email',result,'address has changed');
+  perform pg_temp.pm_assert(jsonb_array_length(pg_temp.pm_call('directory','{"search":"Directory correction","email_status":"placeholder"}'))=0,'resolved placeholder leaves the filter');
+  perform pg_temp.pm_as(1);
+  result:=pg_temp.pm_call('directory','{"search":"updated@synthetic.org"}')->0;
+  perform pg_temp.pm_assert(result->>'vendor_id'=sai::text and (result->>'active')::boolean=false and result->>'name'='Directory correction'
+    and result->>'id'=pg_temp.pm_user(10)::text and result->'certifications'='["metro"]','only email changed and identity retained');
   direct:=pg_temp.pm_new('GMAC',2,3);
   direct_person:=pg_temp.pm_call('candidates',direct||'{"search":"pm-sai-1@example.test"}')->0;
   perform pg_temp.pm_assert(direct_person is not null,'GMAC accepts GMAT certification');

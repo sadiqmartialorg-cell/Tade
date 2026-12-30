@@ -184,15 +184,17 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
       ${tab==='history'?button('Download CSV','export'):''}</div></div>
       <form data-form="list" class="pm-filters">${search('search',filters.search)}
       ${!directory?field('From',`<input name="from" type="date" value="${html(filters.from)}">`)+field('To',`<input name="to" type="date" value="${html(filters.to)}">`):''}
+      ${directory?field('Email status',`<select name="email_status">${option('','All emails')}${option('placeholder','Needs email',filters.email_status==='placeholder')}${option('updated','Email on file',filters.email_status==='updated')}</select>`):''}
       ${!context.vendor?field('Vendor',`<select name="vendor_id">${vendorOptions(filters.vendor_id)}</select>`):''}
       <button type="submit" class="secondary">Apply filters</button></form><div id="pmListResults">${listResults()}</div></section>`;
   }
   function listResults() {
     let data;
     if(tab==='directory') {
-      data=list.length?table(['Proctor',...(context.vendor?[]:['Email','Vendor']),'Certifications','Status',...(context.manage?['Actions']:[])],
+      data=list.length?table(['Proctor','Email',...(context.vendor?[]:['Vendor']),'Certifications','Status',...(context.manage?['Actions']:[])],
         list.map(p=>[`<strong>${html(p.name)}</strong> <small>${html(p.reference)}</small>`,
-          ...(context.vendor?[]:[`${html(p.email)}${p.placeholder?' <small>Placeholder</small>':''}`,html(p.vendor)]),
+          ...(context.vendor?[button(p.placeholder?'Add email':'Edit email','edit-email',p.id,!p.placeholder)]:
+            [`${html(p.email)}${p.placeholder?' <small>Needs email</small>':''}`,html(p.vendor)]),
           html(p.certifications.map(c=>c==='gmat'?'GMAT / GMAC':c).join(', ')||'None'),
           p.active?'Active':'Inactive',...(context.manage?[button('Edit','edit-person',p.id)]:[])])):empty('No proctors found.');
     } else {
@@ -528,6 +530,17 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
       </div><div class="pm-actions">${check('notify','true','Receive email notifications',c.notify!==false)}
       ${button('Remove contact','remove-contact')}</div></fieldset>`;
   }
+  async function proctorEmailForm(id){
+    const cycle=generation;
+    const person=await call('proctor_email',{id});
+    if(!active()||tab!=='directory'||cycle!==generation||dialog.open) return;
+    showDialog(person.placeholder?'Add proctor email':'Edit proctor email',`
+      <p><strong>${html(person.name)}</strong> · ${html(person.id.slice(0,8).toUpperCase())}</p>
+      ${person.placeholder?'<p class="hint">Replace the dummy address with the proctor’s work email.</p>':''}
+      ${field('Proctor email',`<input type="email" name="email" autocomplete="off" required maxlength="254" value="${person.placeholder?'':html(person.email)}">`)}
+      `, 'update-email','Save email');
+    dialog.querySelector('form').emailRecord=person;
+  }
   function personForm(id) {
     const p=list.find(row=>row.id===id)||{active:true,certifications:[]};
     const parts=new Map(context.customers.map(c=>[c.toLowerCase()==='gmac'?'gmat':c.toLowerCase(),c]));
@@ -699,6 +712,7 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
       }
       else if(command==='add-contact') dialog.querySelector('#pmContacts').insertAdjacentHTML('beforeend',contactFields());
       else if(command==='remove-contact') control.closest('fieldset').remove();
+      else if(command==='edit-email'&&context.vendor) await proctorEmailForm(value);
       else if(command==='edit-person') personForm(value);
       else if(command==='import-directory') importForm();
       else if(command==='link') {
@@ -773,6 +787,15 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
         case 'confirm': await change(args.operation,{vendor_id:args.value});break;
         case 'preview-upload': await previewUpload(form);break;
         case 'commit-upload': await change('nominate',{ids:pendingPreview.map(p=>p.id)},'Nominations submitted');break;
+        case 'update-email': {
+          const person=form.emailRecord;
+          await call('update_proctor_email',{id:person.id,previous_email:person.email,email:args.email.trim()});
+          dialog.close();
+          toast('Proctor email updated');
+          await loadList();
+          if(!list.length&&offset){offset=Math.max(0,offset-50);await loadList();}
+          break;
+        }
         case 'save-person': await change('save_person',{...args,active:fields.has('active'),certifications:fields.getAll('certifications')});break;
         case 'link-vendor': await change('link_vendor',{...args,notify:fields.has('notify')});break;
         case 'save-vendor': await change('save_vendor',{...args,active:fields.has('active'),original_contacts:context.vendors.find(v=>v.id===args.id)?.contacts,

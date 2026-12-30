@@ -9,7 +9,7 @@ Proctor Management uses the existing WorkLog sign-in and User Admin module selec
 3. The assignment counts toward confirmed Talview coverage. The requirement may remain a draft if Talview is filling it internally.
 4. A linked vendor sees its own confirmed proctor under **My requirements**, including for a draft that it was never invited to. Direct assignments consume no vendor nomination quota and create no invitation or invitation email.
 
-For vendor nominations, use **Preview & publish** and choose shared or fixed allocation. Talview confirms the nominations separately. Directory imports support a preview and repeated import by normalized email. For an email correction, use **Edit** on the existing proctor to preserve their directory ID.
+For vendor nominations, use **Preview & publish** and choose shared or fixed allocation. Talview confirms the nominations separately. Directory imports support a preview and repeated import by normalized email. A linked vendor can filter **Directory → Email status → Needs email**, click **Add email**, and save a work address. **Edit email** corrects individual addresses already on file. The directory hides email lists from vendors. Changing the proctor’s address retains their directory ID, eligibility, assignments and certifications. Vendor login addresses and notification recipients are managed separately in Users and Vendors.
 
 ## Local verification
 

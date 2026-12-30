@@ -3,7 +3,8 @@ const id='e84c4224-93c4-4fa4-a7f8-c10fcc29008d';
 const proctor={id:'e84c4224-93c4-4fa4-a7f8-c10fcc29008c',name:'Synthetic Sai Proctor',reference:'E84C4224',vendor:'Sai',email:'synthetic@example.test'};
 const vendorId='e84c4224-93c4-4fa4-a7f8-c10fcc29008b';
 const role=new URL(location.href).searchParams.get('fixture');
-const vendor=role==='vendor';
+const vendor=role==='vendor'||role==='email';
+let correction='temporary@dummy.invalid';
 const module={key:'proctor_management',name:'Proctor Management'};
 const booked=()=>localStorage.getItem('worklog-pm-booked')==='yes';
 const summary=()=>({id,reference:'TV-001',customer:'GMAT',starts_at:'2031-06-03T03:30:00Z',
@@ -21,6 +22,12 @@ export function createClient() {
     rpc:async(name,{p_action:action,p_args:args})=>{
       if(action==='context') return {data:{vendor,manage:!vendor,customers:['GMAT','Reporting only'],ms_customers:['GMAT','Learnosity'],accounts:[],vendors:vendor?[]:[
         {id:vendorId,name:'Sai',code:'SAI',contacts:[],active:true,internal:false}]}};
+      if(action==='directory') return {data:[{...proctor,email:undefined,certifications:['gmat'],active:true,placeholder:correction.endsWith('@dummy.invalid')}]};
+      if(action==='proctor_email'&&args.id===proctor.id) return {data:{id:proctor.id,name:proctor.name,email:correction,placeholder:correction.endsWith('@dummy.invalid')}};
+      if(action==='update_proctor_email'&&args.id===proctor.id&&args.previous_email===correction&&args.email==='updated@synthetic.org'){
+        correction=args.email;
+        return {data:{id:proctor.id}};
+      }
       if(action==='vendor_options') return {data:{vendors:[{id:vendorId,name:'Sai'}],links:{}}};
       if(action==='save_requirement'&&args.id===id&&args.local_start==='2031-06-04T00:15'&&args.timezone==='Asia/Kolkata') {
         localStorage.setItem('worklog-slot-saved','yes');
@@ -58,6 +65,20 @@ window.addEventListener('DOMContentLoaded',async()=>{
     await delay();
   }
   try {
+    if(role==='email'){
+      await click('Directory');
+      await click('Add email');
+      const form=document.querySelector('#pmDialog form');
+      check(form.elements.email.value===''&&form.querySelectorAll('input').length===1,'Email-only correction required');
+      form.elements.email.value='updated@synthetic.org';
+      await click('Save email');
+      check(correction==='updated@synthetic.org','Change not persisted');
+      check(!document.querySelector('#pmContent').textContent.includes(correction),'Directory disclosed email list');
+      await click('Edit email');
+      check(document.querySelector('#pmDialog [name=email]').value===correction,'Editor missing current email');
+      document.body.setAttribute('data-pm-test','PASS');
+      return;
+    }
     if(role==='slots'){
       const dlg=document.querySelector('#pmDialog');
       await click('Import CSV');
@@ -65,6 +86,7 @@ window.addEventListener('DOMContentLoaded',async()=>{
       file.items.add(new File(['Date,Start time,Customer name,Count,Allocation\r\n23 Dec 2095,01:00 PM,GMAT,2,Fixed\r\n24/12/2095,00:05,Learnosity,3,Shared'], 'requirements.csv',{type:'text/csv'}));
       dlg.querySelector('[name=file]').files=file.files;
       await click('Review rows');
+      for(let i=0;i<30&&!dlg.querySelector('[data-slot]');i++) await delay();
       const rows=dlg.querySelectorAll('[data-slot]');
       check(rows.length===2&&rows[0].querySelector('[name=start_date]').value==='2095-12-23'
         &&rows[0].querySelector('[name=start_time]').value==='13:00'&&rows[1].querySelector('[name=start_time]').value==='00:05','Split date/time import failed');
