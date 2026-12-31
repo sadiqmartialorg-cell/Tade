@@ -14,7 +14,7 @@ const summary=()=>({id,reference:'TV-001',customer:'GMAT',starts_at:'2031-06-03T
       vendor_id:vendorId,vendor_name,quota:4,submitted:i===3?4:0,confirmed:0,
       closed_at:i===6?'2031-06-01':null,shortage:i===6?4:0,withdrawn:0,
     }))}:{}),
-  ...(vendor?{invitation:role==='entry'?{available:true,remaining:2,quota:2,submitted:0}:null}:{required:1,nominations:0,assigned:Number(booked()),remaining:Number(!booked()),mode:role==='compact'?'fixed':'shared',
+  ...(vendor?{invitation:role==='entry'?{available:true,remaining:2,quota:2,submitted:0}:null}:{required:role==='roster'?6:1,nominations:0,assigned:Number(booked()),remaining:role==='roster'?6:Number(!booked()),mode:role==='compact'?'fixed':'shared',
     review:0,revision:booked()?3:2,unanswered:0,shortage:0})});
 export function createClient() {
   return {auth:{onAuthStateChange(){},getSession:async()=>({data:{session:{access_token:'synthetic'}}})},
@@ -56,7 +56,8 @@ export function createClient() {
       }
       if(action==='list') return {data:vendor&&!booked()&&!['changes','entry'].includes(role)?[]:[summary()]};
       if(action==='detail') return {data:{...summary(),instructions:'',notes:vendor?'':'Private test note',vendors:[],
-        people:booked()||role==='changes'?[{person_id:proctor.id,name:proctor.name,reference:proctor.reference,vendor:'Sai',vendor_id:vendorId,
+        people:role==='roster'?Array.from({length:7},(_,i)=>({person_id:String(i),name:'Candidate '+i,reference:'R'+i,
+          vendor:i<4?'Sai':'Other',status:'pending',certified:i!==5,withdrawn:i===6})):booked()||role==='changes'?[{person_id:proctor.id,name:proctor.name,reference:proctor.reference,vendor:'Sai',vendor_id:vendorId,
           source:'talview_direct',status:'assigned',certified:true}]:[]}};
       if(action==='candidates') return {data:[proctor]};
       if(action==='decision'&&args.decision==='direct_assign'&&args.ids.length===1&&args.ids[0]===proctor.id&&args.revision===2) {
@@ -79,6 +80,36 @@ window.addEventListener('DOMContentLoaded',async()=>{
     await delay();
   }
   try {
+    if(role==='roster'){
+      await click('TV-001');
+      const head=document.querySelector('#pmRoster th input[type=checkbox]');
+      const selected=()=>document.querySelectorAll('[name=pmRosterSelection]:checked').length;
+      const filter=document.querySelector('#pmRosterSearch');
+      check(head&&!head.checked&&!head.indeterminate,'Header checkbox missing or checked');
+      head.click();
+      check(selected()===6&&head.checked,'Select all should exclude withdrawn bookings');
+      document.querySelector('[name=pmRosterSelection]').click();
+      check(!head.checked&&head.indeterminate&&selected()===5,'Mixed selection missing');
+      head.click();
+      head.click();
+      check(!selected()&&!head.indeterminate,'Deselect all failed');
+      filter.value='sai';
+      filter.dispatchEvent(new Event('input'));
+      head.click();
+      check(selected()===4&&head.checked,'Hidden nominees included');
+      filter.value='';
+      filter.dispatchEvent(new Event('input'));
+      check(head.indeterminate&&selected()===4,'Filtered choices lost');
+      await click('Clear selection');
+      check(!head.checked&&!head.indeterminate&&!selected(),'Clear selection did not reset header');
+      await click('Select eligible');
+      check(selected()===5&&head.indeterminate,'Eligibility bypassed');
+      filter.value='no matches';
+      filter.dispatchEvent(new Event('input'));
+      check(head.disabled&&!selected(),'Empty filter permits hidden assignment');
+      document.body.setAttribute('data-pm-test','PASS');
+      return;
+    }
     if(role==='compact'){
       const chart=document.querySelector('[data-pm=progress]');
       check(chart?.querySelectorAll('.pm-vendor-bar').length===8,'Missing vendor columns');

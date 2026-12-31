@@ -88,6 +88,14 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
   async function call(action,args={}) {
     const {data,error}=await supabase.rpc('proctor_management_api',{p_action:action,p_args:args});
     if (error) throw error;
+    if(['publish','publish_shared','reallocate','cancel','decision','retry_email'].includes(action)||
+      (action==='save_requirement'&&requirement?.state==='open')){
+      // Saving a requirement commits the notification queue transaction first.
+      // A failed wake-up must not turn a committed save into a failed action.
+      void supabase.functions.invoke('worklog-operations',{body:{action:'dispatch_vendor_mail'}})
+        .then(({error})=>{if(error) toast('Email delivery check delayed. The scheduler will retry.');})
+        .catch(()=>toast('Email delivery check delayed. The scheduler will retry.'));
+    }
     return data;
   }
   function error(text='') {
@@ -330,13 +338,38 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
         ${!vendor&&r.people.length>5?'<input id="pmRosterSearch" type="search" aria-label="Filter roster" placeholder="Filter by name, vendor or decision…">':''}
         <div id="pmRoster">${rosterTable(editable)}</div>
         ${editable?'<div class="pm-actions" id="pmDecisions">'+decisionControls()+'</div>':''}</section>`;
+    if(editable) setupRosterSelection();
     if(root.querySelector('[data-form=vendor-entry]')) setupEntry();
     $('pmRosterSearch')?.addEventListener('input',event=>{
       const term=event.target.value.trim().toLowerCase();
       for(const row of root.querySelectorAll('#pmRoster tbody tr')){
         row.hidden=!row.textContent.toLowerCase().includes(term);
+        // Only visible proctors should be included when reviewing a bulk action.
+        if(row.hidden){
+          const box=row.querySelector('[name=pmRosterSelection]');
+          if(box) box.checked=false;
+        }
       }
+      if(editable) syncRosterSelection();
     });
+  }
+  function setupRosterSelection(){
+    const roster=$('pmRoster');
+    if(!roster.querySelector('[name=pmRosterSelection]')) return;
+    roster.querySelector('thead th').innerHTML=check('pmSelectAll','all',
+      '<span class="pm-sr">Select all visible proctors</span>');
+    syncRosterSelection();
+  }
+  function syncRosterSelection(){
+    const all=root.querySelector('[name=pmSelectAll]');
+    const boxes=[...root.querySelectorAll('#pmRoster tr:not([hidden]) [name=pmRosterSelection]')];
+    selection=new Set(boxes.filter(box=>box.checked).map(box=>box.value));
+    if(all){
+      all.disabled=!boxes.length;
+      all.checked=boxes.length>0&&selection.size===boxes.length;
+      all.indeterminate=selection.size>0&&!all.checked;
+    }
+    $('pmDecisions').innerHTML=decisionControls();
   }
   function decisionControls(){
     const chosen=requirement.people.filter(p=>selection.has(p.person_id));
@@ -870,8 +903,11 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
         else form.picked.clear();
         form.paint();
       } else if(command==='select-eligible'||command==='clear-selection') {
-        selection=new Set(command==='select-eligible'?requirement.people.filter(p=>canAssign(p)&&p.status!=='unassigned').map(p=>p.person_id):[]);
-        renderDetail();
+        const eligible=new Set(requirement.people.filter(p=>canAssign(p)&&p.status!=='unassigned').map(p=>p.person_id));
+        for(const box of root.querySelectorAll('#pmRoster [name=pmRosterSelection]')){
+          box.checked=command==='select-eligible'&&!box.closest('tr').hidden&&eligible.has(box.value);
+        }
+        syncRosterSelection();
       } else if(['assign','not_assigned','unassign'].includes(command)) {
         reviewSelection(command,requirement.people.filter(p=>selection.has(p.person_id)).map(p=>({...p,id:p.person_id})));
       } else if(command==='close-response') {
@@ -1026,10 +1062,12 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
       root.querySelector('[data-pm=draft-review]').textContent='Review & publish ('+draftSelection.size+')';
       return;
     }
-    if(event.target.name!=='pmRosterSelection') return;
-    if(event.target.checked) selection.add(event.target.value);
-    else selection.delete(event.target.value);
-    $('pmDecisions').innerHTML=decisionControls();
+    if(event.target.name==='pmSelectAll'){
+      for(const box of root.querySelectorAll('#pmRoster tr:not([hidden]) [name=pmRosterSelection]')){
+        box.checked=event.target.checked;
+      }
+    } else if(event.target.name!=='pmRosterSelection') return;
+    syncRosterSelection();
   });
   for(const target of [root,nav,dialog]) target.addEventListener('click',clicked);
   for(const target of [root,dialog]) target.addEventListener('submit',submitted);

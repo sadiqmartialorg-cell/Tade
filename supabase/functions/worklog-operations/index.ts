@@ -340,6 +340,23 @@ async function publicRoster(week:string) {
   return {week,currentWeek:current,updatedAt:publications[0]?.published_at||null,now,shifts:staff,
     teams:people.filter(person=>person.active&&person.tier===2).map(person=>person.display_name)}
 }
+// A single publication can notify several vendor teams. The scheduled tick also drains
+// messages left by a disconnected publisher or a larger batch.
+async function dispatchVendorMail(){
+  let total=0
+  for(let batch=0;batch<3;batch++){
+    const accepted=await deliverVendorMail({
+      claim:async since=>await result(admin.rpc('pm_claim_email',{enabled_since:since})),
+      finish:async (id,state,providerId)=>{
+        await result(admin.rpc('pm_finish_email',{message_id:id,outcome:state,provider_id:providerId}))
+      },
+    },name=>Deno.env.get(name))
+    total+=accepted
+    if(accepted<10)break
+  }
+  return total
+}
+
 async function tick() {
   const today=istDate(),horizon=addDays(today,13)
   const generated=await result(admin.from('worklog_activity_generation').select('generated_through').eq('id',1).maybeSingle())
@@ -406,12 +423,7 @@ Deno.serve(async request=>{
       if(!await scheduledIdentity(request))return reply({error:'Not authorized'},401)
       const reminders=await tick()
       try {
-        const accepted=await deliverVendorMail({
-          claim:async since=>await result(admin.rpc('pm_claim_email',{enabled_since:since})),
-          finish:async (id,state,providerId)=>{
-            await result(admin.rpc('pm_finish_email',{message_id:id,outcome:state,provider_id:providerId}))
-          },
-        },name=>Deno.env.get(name))
+        const accepted=await dispatchVendorMail()
         return reply({...reminders,accepted})
       } catch {
         console.error('Vendor email queue unavailable')
@@ -425,6 +437,14 @@ Deno.serve(async request=>{
     if(authError||!user)throw Error('Invalid session')
     const ctx=await context(user.id),id=user.id
     if(ctx.actor.job_role==='Vendor')return reply({error:'This action requires a Talview account'},403)
+    if(action==='dispatch_vendor_mail'){
+      // The caller can only wake the queue. WorkLog selects the opted-in
+      // recipients, subject, body and activation cutoff on the server.
+      const access=await result(client.rpc('proctor_management_api',{p_action:'context',p_args:{}}))
+      if(access?.vendor!==false)return reply({error:'Staff access required'},403)
+      await dispatchVendorMail()
+      return reply({ok:true})
+    }
     if(action==='shift_handover') return reply(await shiftHandover(ctx))
     if(action==='bootstrap'){
       const [customers,recipients]=await Promise.all([

@@ -27,7 +27,7 @@ History uses the slot's local date. Open **Monthly utilization** for assigned sl
 
 Use Mailgun's US sending domain with its existing Cloudflare SPF and DKIM records. Set the domain sending key and verified sending subdomain as Supabase Edge secrets `WORKLOG_MAILGUN_KEY` and `WORKLOG_MAILGUN_DOMAIN`. Keep the key out of the frontend and repository.
 
-Delivery is off until an administrator sets `WORKLOG_MAILGUN_START` to an approved UTC activation time in ISO 8601 format. Use a new cutoff for each activation to exclude the backlog. Delete that secret to pause. The authenticated reminder job claims up to ten eligible messages per tick. Only active external vendor contacts with notifications enabled are eligible. The email queue shows provider acceptance. Check Mailgun Logs for delivery or an uncertain result before considering a resend. The scheduled job does not retry ambiguous submissions.
+Delivery stays off until an administrator sets `WORKLOG_MAILGUN_START` to an approved UTC activation time in ISO 8601 format. Use a new cutoff for each activation to exclude the backlog. Delete that secret to pause. Publishing and staff booking decisions trigger the email worker immediately. The authenticated reminder job also runs as a fallback. A run can process up to three batches of ten eligible messages. Only active external vendor contacts with notifications enabled are eligible. The email queue shows provider acceptance. Check Mailgun Logs for delivery or an uncertain result before considering a resend. The scheduled job does not retry ambiguous submissions.
 
 ## Controlled rollout
 
