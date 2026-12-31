@@ -1,3 +1,4 @@
+import {deliverVendorMail} from './mailgun.ts'
 import { createClient } from 'npm:@supabase/supabase-js@2.57.0'
 import webPush from 'npm:web-push@3.6.7'
 import {isBrowserPushEndpoint,scheduledIdentity,vapidKeys} from './security.ts'
@@ -403,7 +404,19 @@ Deno.serve(async request=>{
     const body=await request.json(),action=String(body.action||''),args=body.args||{}
     if(action==='tick'){
       if(!await scheduledIdentity(request))return reply({error:'Not authorized'},401)
-      return reply(await tick())
+      const reminders=await tick()
+      try {
+        const accepted=await deliverVendorMail({
+          claim:async since=>await result(admin.rpc('pm_claim_email',{enabled_since:since})),
+          finish:async (id,state,providerId)=>{
+            await result(admin.rpc('pm_finish_email',{message_id:id,outcome:state,provider_id:providerId}))
+          },
+        },name=>Deno.env.get(name))
+        return reply({...reminders,accepted})
+      } catch {
+        console.error('Vendor email queue unavailable')
+        return reply({...reminders,mailError:true})
+      }
     }
     const token=request.headers.get('Authorization')?.replace(/^Bearer /,'')||''
     if(!token||!publishable)throw Error('Authentication required')

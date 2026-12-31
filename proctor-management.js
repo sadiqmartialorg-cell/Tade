@@ -19,7 +19,8 @@ const option = (id, label, selected=false) =>
   `<option value="${html(id)}"${selected?' selected':''}>${html(label)}</option>`;
 const badge = state => `<span class="pm-badge pm-${html(state)}">${html(states[state] ?? state)}</span>`;
 const empty = message => `<p class="empty">${html(message)}</p>`;
-const table = (headers, rows) => `<div class="pm-table"><table><thead><tr>${headers.map(h=>`<th scope="col">${html(h)}</th>`).join('')}</tr></thead><tbody>
+const table = (headers, rows, entry='') => `<div class="pm-table"><table><thead><tr>${headers.map(h=>`<th scope="col">${html(h)}</th>`).join('')}</tr></thead><tbody>
+  ${entry?'<tr><td colspan="'+headers.length+'">'+entry+'</td></tr>':''}
   ${rows.map(row=>`<tr>${row.map(cell=>`<td>${cell}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
 const search = (name, value='') => field('Search',`<input type="search" name="${name}" value="${html(value)}" placeholder="Search…">`);
 const check = (name,id,label,checked=false) =>
@@ -79,9 +80,9 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
   const detailUrl=new URL(location.href);
   const startId=detailUrl.searchParams.get('pm');
   let context=null, tab='requirements', requirement=null, list=[], selection=new Set(), filters={}, offset=0;
-  let currentCandidates=[], currentOutbox=[], pendingPreview=null, directoryPreview=null, generation=0, busy=false, lastChecked=0;
+  let currentCandidates=[], currentOutbox=[], directoryPreview=null, generation=0, busy=false, lastChecked=0;
   const draftSelection=new Map();
-  let peopleFilters={search:'',vendor_id:'',status:'',certified:''};
+
   const allowed=()=>getModules().some(module=>module.key==='proctor_management');
   const active=()=>$('proctorManagement').classList.contains('active');
   async function call(action,args={}) {
@@ -181,12 +182,63 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
     root.innerHTML=`<section class="panel pm-panel"><div class="pm-heading"><h2>${title}</h2><div class="pm-actions">
       ${directory&&context.manage?button('Add proctor','edit-person','',false)+button('Import directory CSV','import-directory')+button('Download template','directory-template'):''}
       ${tab==='requirements'&&!context.vendor?button('New requirement','new','',false)+button('Import CSV','import-slots'):''}
-      ${tab==='history'?button('Download CSV','export'):''}</div></div>
+      ${tab==='history'?button('Monthly utilization','monthly','',false)+button('Download CSV','export'):''}</div></div>
       <form data-form="list" class="pm-filters">${search('search',filters.search)}
       ${!directory?field('From',`<input name="from" type="date" value="${html(filters.from)}">`)+field('To',`<input name="to" type="date" value="${html(filters.to)}">`):''}
       ${directory?field('Email status',`<select name="email_status">${option('','All emails')}${option('placeholder','Needs email',filters.email_status==='placeholder')}${option('updated','Email on file',filters.email_status==='updated')}</select>`):''}
       ${!context.vendor?field('Vendor',`<select name="vendor_id">${vendorOptions(filters.vendor_id)}</select>`):''}
       <button type="submit" class="secondary">Apply filters</button></form><div id="pmListResults">${listResults()}</div></section>`;
+  }
+  function progress(r){
+    if(!r.progress?.length) return '—';
+    const active=!r.past&&r.state==='open';
+    const bars=r.progress.map(v=>`<div class="pm-meter">
+      <strong>${html(v.vendor_name)}</strong>
+      <progress max="${v.quota}" value="${v.submitted}" aria-label="${html(v.vendor_name)} nominations"></progress>
+      <span>${v.submitted}/${v.quota} submitted · ${v.confirmed} assigned${v.closed_at?' · Closed':''}</span>
+      ${v.shortage?'<small>'+v.shortage+' unavailable</small>':''}
+      ${v.withdrawn?`<small>${v.withdrawn} withdrawn</small>`:''}
+      ${active&&v.closed_at?button('Reopen','reopen',v.vendor_id):''}</div>`).join('');
+    return bars+(active&&r.mode==='fixed'?button('Reallocate quotas','reallocate',r.id):'');
+  }
+  async function utilization(args){
+    const rows=[];
+    let page;
+    do {
+      page=await call('utilization',{...args,offset:rows.length});
+      rows.push(...page);
+    }while(page.length===500);
+    const totals=new Map();
+    for(const a of rows){
+      if(!totals.has(a.person_id)) totals.set(a.person_id,{name:a.name,vendor:a.vendor,dates:new Set(),minutes:0,unknown:0,slots:0});
+      const item=totals.get(a.person_id);
+      item.slots++;
+      item.dates.add(a.date);
+      if(a.minutes==null) item.unknown++;
+      else item.minutes+=Number(a.minutes);
+    }
+    const headers=['Proctor','Vendor','Assigned slots','Days','Known hours','Missing end times'];
+    const summary=[...totals].map(([id,p])=>[p.name,p.vendor,p.slots,p.dates.size,(p.minutes/60).toFixed(2),p.unknown,id]);
+    const details=rows.map(r=>[r.name,r.vendor,r.date,r.reference,r.customer,localInput(r.starts_at,r.timezone),
+      localInput(r.ends_at,r.timezone),r.timezone,r.minutes,r.source,r.person_id]);
+    const detailHeaders=['Proctor','Vendor','Date','Code','Customer','Local start','Local end','Timezone','Scheduled minutes','Source','Proctor ID'];
+    const box=$('pmReport');
+    if(!box) return;
+    box.innerHTML=rows.length?`<p>${rows.length} past assignments · ${summary.length} proctors</p>
+      <div class="pm-actions">${button('Download summary CSV','summary-csv')}${button('Download assignments CSV','assignments-csv')}</div>
+      ${table(headers,summary.map(row=>row.slice(0,headers.length).map(html)))}
+      <details><summary>Assignment details</summary>${table(detailHeaders.slice(0,9),details.map(row=>row.slice(0,9).map(html)))}</details>`:
+      empty('No past assignments match this month and filters.');
+    box.report={month:args.month,summary:[[...headers,'Proctor ID'],...summary],assignments:[detailHeaders,...details]};
+  }
+  function monthlyReport(){
+    showDialog('Monthly utilization',`<div class="pm-filters">
+      ${field('Month',`<input type="month" name="month" required value="${localInput(Date.now(),'Asia/Kolkata').slice(0,7)}">`)}
+      ${context.vendor?'':field('Vendor',`<select name="vendor_id">${vendorOptions(filters.vendor_id)}</select>`)}
+      ${search('search',filters.search)}<button type="submit">View report</button></div>
+      <p class="hint">Past assignments by slot date. Hours use scheduled times. Verify attendance before payment.</p>
+      <div id="pmReport"></div>`,'utilization','');
+    dialog.querySelector('form').requestSubmit();
   }
   function listResults() {
     let data;
@@ -198,11 +250,11 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
           html(p.certifications.map(c=>c==='gmat'?'GMAT / GMAC':c).join(', ')||'None'),
           p.active?'Active':'Inactive',...(context.manage?[button('Edit','edit-person',p.id)]:[])])):empty('No proctors found.');
     } else {
-      data=list.length?table(['Requirement','Start','Status',...(context.vendor?['Your response']:['Target','Nominated','Assigned','Remaining','Awaiting response','Reported shortfall'])],
+      data=list.length?table(['Requirement','Start','Status',...(context.vendor?['Your response']:['Target','Nominated','Assigned','Remaining','Vendor progress'])],
         list.map(r=>[(tab==='requirements'&&!context.vendor&&r.state==='draft'&&r.mode==='shared'?
-          check('draftChoice',r.id,'<span class="sr-only">Select '+html(r.reference)+'</span>',draftSelection.has(r.id)):'')+button(r.reference,'detail',r.id)+` <strong>${html(r.customer)}</strong>`,
+          check('draftChoice',r.id,'<span class="pm-sr">Select '+html(r.reference)+'</span>',draftSelection.has(r.id)):'')+button(r.reference,'detail',r.id)+` <strong>${html(r.customer)}</strong>`,
           html(dateTime(r.starts_at,r.timezone)),html(context.vendor?vendorStatus(r):internalStatus(r)),
-          ...(context.vendor?[html(vendorCounts(r.invitation))]:[r.required,r.nominations,r.assigned,r.remaining,r.unanswered,r.shortage])])):empty('No requirements match these filters.');
+          ...(context.vendor?[html(vendorCounts(r.invitation))]:[r.required,r.nominations,r.assigned,r.remaining,progress(r)])])):empty('No requirements match these filters.');
     }
     const drafts=tab==='requirements'&&!context.vendor?list.filter(r=>r.state==='draft'&&r.mode==='shared'):[];
     if(drafts.length||draftSelection.size){
@@ -218,7 +270,6 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
     const changed=requirement?.id===id && requirement.revision!==result.revision;
     if(!refresh||requirement?.id!==id) {
       selection.clear();
-      peopleFilters={search:'',vendor_id:'',status:'',certified:''};
     }
     requirement=result;
     const url=new URL(location.href);
@@ -227,68 +278,156 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
     renderDetail();
     if(refresh&&changed&&selection.size) error('This requirement changed. Review the updated data and your selection before saving.');
   }
+  function slotTitle(r){
+    const local=localInput(r.starts_at,r.timezone);
+    const [date,time]=local.split('T');
+    const day=new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',year:'numeric',weekday:'short',timeZone:r.timezone}).format(new Date(r.starts_at));
+    const format=t=>String(Number(t.slice(0,2))%12||12)+t.slice(2)+(Number(t.slice(0,2))<12?' AM':' PM');
+    return `<div class="pm-slot-title"><span>${html(r.reference)}</span>
+      <h2>${html(r.customer)}</h2>
+      <h3><time datetime="${html(date)}">${html(day)}</time> · ${html(format(time))}${r.ends_at?' – '+html(dateTime(r.ends_at,r.timezone)):''}
+        <small>${html(r.timezone==='Asia/Kolkata'?'IST':r.timezone)}</small></h3></div>`;
+  }
   function renderDetail() {
     const r=requirement, vendor=context.vendor;
     const editable=!vendor&&!r.past&&r.state!=='cancelled';
-    const counts=vendor?vendorCounts(r.invitation):
-      `Target ${r.required} · Nominated ${r.nominations} · Assigned ${r.assigned} · Remaining ${r.remaining}`;
-    const bookingOnly=vendor&&!r.invitation;
-    root.innerHTML=`<section class="panel pm-panel"><div class="pm-heading"><div>
-       <p class="hint">${button('Back to requirements','tab',r.past?'history':'requirements')}</p>
-       <h2>${html(r.reference)} · ${html(r.customer)}</h2>
-       <p class="hint">${html(dateTime(r.starts_at,r.timezone))}${r.ends_at?' – '+html(dateTime(r.ends_at,r.timezone)):''} · ${html(r.timezone)}</p>
-       </div><div class="pm-actions">
-       ${editable?button('Edit','edit')+(r.state==='draft'?button('Preview & publish','publish','',false):''):''}
-       ${!vendor?button('Duplicate','duplicate'):''}${editable?button('Cancel requirement','cancel'):''}</div></div>
-       <div class="pm-status"><strong>${html(vendor?vendorStatus(r):internalStatus(r))}</strong><span>${html(counts)}</span>
-       ${r.deadline&&!bookingOnly?`<span>Response deadline ${html(dateTime(r.deadline,r.timezone))}</span>`:''}
-       ${!r.ends_at&&!vendor?'<span class="hint">End time unknown. Only overlapping known time or identical starts can be checked.</span>':''}</div>
-       ${r.instructions?`<p class="pm-notes">${html(r.instructions)}</p>`:''}
-       ${r.notes?`<details><summary>Internal notes</summary><p class="pm-notes">${html(r.notes)}</p></details>`:''}</section>
-      ${vendor?vendorDetailActions():internalProgress(editable)}
-      <section class="panel pm-panel"><div class="pm-heading"><h3>${bookingOnly?'Your bookings':vendor?'Your proctors':'Nominations and assignments'}</h3>
-      <div class="pm-actions">${editable&&r.remaining>0?button('Assign directly','direct','',false):''}
+    const eligible=r.people.filter(p=>canAssign(p)&&p.status!=='unassigned');
+    const count=vendor?vendorCounts(r.invitation):`${r.assigned} / ${r.required} assigned · ${r.remaining} remaining`;
+    const otherActions=!vendor?`<details class="pm-options"><summary>More</summary><div class="pm-actions">
+      ${button('Duplicate','duplicate')+button('Email queue','outbox')+button('Activity history','audit')}
+      ${editable?button('Cancel requirement','cancel'):''}</div></details>`:'';
+    root.innerHTML=`<section class="panel pm-panel">
+      <div class="pm-heading pm-slot-heading">
+      ${button('Back to requirements','tab',r.past?'history':'requirements')}
+      ${slotTitle(r)}
+      <div class="pm-actions">${editable?button('Edit','edit')+(r.state==='draft'?button('Review & publish','publish','',false):''):''}
       ${r.people.length?button('Download roster CSV','roster-export'):''}</div></div>
-      ${editable&&!vendor?`<form data-form="people" class="pm-filters">${search('search',peopleFilters.search)}
-        ${field('Vendor',`<select name="vendor_id">${vendorOptions(peopleFilters.vendor_id)}</select>`)}
-        ${field('Status',`<select name="status">${option('','All decisions')}${Object.entries(states).filter(([key])=>!['draft','open','cancelled'].includes(key))
-          .map(([key,label])=>option(key,label,peopleFilters.status===key)).join('')}</select>`)}
-        ${field('Certification',`<select name="certified">${option('','All')}${option('yes','Certified',peopleFilters.certified==='yes')}
-          ${option('no','Needs review',peopleFilters.certified==='no')}</select>`)}
-        <button type="submit" class="secondary">Apply filters</button>${button('Select all eligible','select-eligible')}</form>`:''}
-      <div id="pmRoster">${rosterTable(editable)}</div>
-      ${editable?`<div class="pm-actions"><strong id="pmSelected">${selection.size} selected</strong>${button('Preview assignment','assign','',false)}
-        ${button('Mark not assigned','not_assigned')}${button('Unassign','unassign')}${button('Clear selection','clear-selection')}</div>`:''}</section>`;
+      <div class="pm-status"><strong>${html(vendor?vendorStatus(r):internalStatus(r))}</strong>
+        <span>${html(count)}</span>${r.deadline&&(!vendor||r.invitation)?`<small>Reply by ${html(dateTime(r.deadline,r.timezone))}</small>`:''}
+        ${otherActions}</div>
+        ${r.instructions?`<p class="pm-notes">${html(r.instructions)}</p>`:''}
+        ${!r.ends_at&&!vendor?'<small class="hint">End time missing. Duration and overlap checks are limited.</small>':''}
+      ${!vendor&&r.notes?`<details><summary>Internal notes</summary><p class="pm-notes">${html(r.notes)}</p></details>`:''}</section>
+      <section class="panel pm-panel"><div class="pm-heading"><h3>${vendor?'Your proctors':'Proctor assignment'}</h3>
+        <div class="pm-actions">${editable&&r.remaining>0?button('Assign directly','direct','',Boolean(eligible.length)):''}
+        ${editable&&eligible.length&&r.remaining?button('Select eligible','select-eligible'):''}</div></div>
+        ${!vendor&&r.people.length>5?'<input id="pmRosterSearch" type="search" aria-label="Filter roster" placeholder="Filter by name, vendor or decision…">':''}
+        <div id="pmRoster">${rosterTable(editable)}</div>
+        ${editable?'<div class="pm-actions" id="pmDecisions">'+decisionControls()+'</div>':''}</section>`;
+    if(root.querySelector('[data-form=vendor-entry]')) setupEntry();
+    $('pmRosterSearch')?.addEventListener('input',event=>{
+      const term=event.target.value.trim().toLowerCase();
+      for(const row of root.querySelectorAll('#pmRoster tbody tr')){
+        row.hidden=!row.textContent.toLowerCase().includes(term);
+      }
+    });
   }
-  function shownPeople() {
-    const value=peopleFilters.search.toLowerCase().trim();
-    return requirement.people.filter(p=>(!value||`${p.name} ${p.reference}`.toLowerCase().includes(value))&&
-      (!peopleFilters.vendor_id||p.vendor_id===peopleFilters.vendor_id)&&(!peopleFilters.status||p.status===peopleFilters.status)&&
-      (!peopleFilters.certified||(peopleFilters.certified==='yes')===p.certified));
+  function decisionControls(){
+    const chosen=requirement.people.filter(p=>selection.has(p.person_id));
+    if(!chosen.length) return '';
+    const review=chosen.every(p=>['pending','standby'].includes(p.status));
+    const unassign=chosen.every(p=>['assigned','review_required'].includes(p.status));
+    const assignable=chosen.every(p=>canAssign(p));
+    return `<strong>${chosen.length} selected</strong>
+      ${assignable?button('Assign selected','assign','',false):''}
+      ${review?button('Mark not assigned','not_assigned'):''}
+      ${unassign?button('Unassign','unassign'):''}
+      ${!review&&!unassign&&!assignable?'Select proctors with the same decision.':''}
+      ${button('Clear selection','clear-selection')}`;
+  }
+  function canAssign(p){
+    return requirement.remaining>0&&!p.withdrawn&&p.certified&&!p.conflict&&
+      ['pending','standby','review_required','unassigned'].includes(p.status);
+  }
+  function bookingActions(p){
+    if(context.vendor){
+      if(requirement.past||requirement.state==='cancelled'||Date.parse(requirement.starts_at)<=Date.now()||
+        !['assigned','pending','review_required','standby'].includes(p.status)) return '';
+      return `<div class="pm-actions">${button('Replace','replace',p.person_id)}${button('Back out','withdraw',p.person_id)}</div>`;
+    }
+    const assigned=['assigned','review_required'].includes(p.status);
+    const primary=canAssign(p)?button('Assign','assign-one',p.person_id,false):'';
+    const extra=assigned?button('Unassign','unassign-one',p.person_id):
+      ['pending','standby'].includes(p.status)?button('Mark not assigned','not-assigned-one',p.person_id):'';
+    return `<div class="pm-actions">${primary}${extra}</div>`;
   }
   function rosterTable(editable) {
-    const people=shownPeople();
-    return people.length?table([...(editable?['Select']:[]),'Proctor',...(context.vendor?[]:['Vendor','Certification']),'Decision','Source'],
-      people.map(p=>[...(editable?[check('pmRosterSelection',p.person_id,`<span class="sr-only">Select ${html(p.name)}</span>`,selection.has(p.person_id))]:[]),
-        `<strong>${html(p.name)}</strong> <small>${html(p.reference)}</small>`,...(context.vendor?[]:[html(p.vendor),p.certified?'Certified':'Needs review']),
-        badge(p.status),p.source==='talview_direct'?'Talview direct':'Vendor nomination'])):empty('No proctors in this view.');
+    const people=requirement.people;
+    const mutable=editable||context.vendor&&!requirement.past&&requirement.state!=='cancelled'&&Date.parse(requirement.starts_at)>Date.now();
+    if(!people.length&&!(context.vendor&&requirement.invitation?.available&&!requirement.past)) return empty(context.vendor?'No confirmed or nominated proctors yet.':'Vendor nominations will appear here. You can also assign directly.');
+    const headers=[...(editable?['']:[]),'Proctor',...(context.vendor?[]:['Vendor']),'Status',...(mutable?['Actions']:[])];
+    const rows=people.map(p=>[...(editable?[p.withdrawn?'':check('pmRosterSelection',p.person_id,`<span class="pm-sr">Select ${html(p.name)}</span>`,selection.has(p.person_id))]:[]),
+        `<strong>${html(p.name)}</strong> <small>${html(p.reference)}</small>${context.vendor&&p.source==='talview_direct'?' <small>Talview booking</small>':''}${!context.vendor&&(!p.certified||p.conflict)?'<small class="error">'+(p.conflict?'Booking conflict':'Review certification')+'</small>':''}`,
+        ...(context.vendor?[]:[html(p.vendor)+(p.source==='talview_direct'?' <small>Talview direct</small>':'')]),
+        p.withdrawn?html(p.replacement?'Replaced by '+p.replacement:'Withdrew'):badge(p.status),...(mutable?[p.withdrawn?'':bookingActions(p)]:[])]);
+    const entry=context.vendor&&requirement.invitation?.available&&!requirement.past?vendorEntry():'';
+    return table(headers,rows,entry);
   }
-  function internalProgress(editable) {
-    const r=requirement;
-    return `<section class="panel pm-panel"><div class="pm-heading"><h3>Vendor progress</h3><div class="pm-actions">
-      ${editable&&r.mode==='fixed'&&r.state==='open'?button('Reallocate quotas','reallocate'):''}
-      ${button('Email queue','outbox')}${button('Activity history','audit')}</div></div>
-      ${r.vendors.length?table(['Vendor','Requested','Submitted','Remaining','Response',...(editable?['Actions']:[])],
-        r.vendors.map(v=>[html(v.vendor_name),v.quota,v.submitted,Math.max(v.quota-v.submitted,0),
-          html(v.closed_at?`No availability for ${v.shortage}`:v.submitted?'Submitted':'Awaiting response'),
-          ...(editable?[v.closed_at?button('Reopen','reopen',v.vendor_id):'']:[])])):empty('No vendor invitations.')}</section>`;
+  function vendorEntry(){
+    return `<form class="pm-entry" data-form="vendor-entry">
+      <div class="pm-entry-line"><div class="pm-lookup"><label class="pm-sr" for="pmFind">Search certified proctors</label>
+        <input id="pmFind" type="search" placeholder="Search certified proctors…" autocomplete="off"></div>
+        <button type="submit" id="pmNominate" disabled>Submit names</button>
+        ${button('Download certified template','certified-csv')}${button('Upload CSV','upload')}</div>
+      <div id="pmEligibleList" class="pm-suggestions"></div><div id="pmChosen" class="pm-actions"></div>
+      <div class="pm-empty-response">${button('No proctors available','close-response')}
+      <small>Close your response for the remaining ${requirement.invitation.remaining} places.</small></div></form>`;
   }
-  function vendorDetailActions() {
-    if(!requirement.invitation?.available||requirement.past) return '';
-    return `<section class="panel pm-panel pm-heading"><h3>Nominate proctors</h3><div class="pm-actions">
-      ${button('No proctors available','close-response')}${button('Paste or upload','upload')}${button('Search & select','nominate','',false)}</div></section>`;
+  async function eligibleRoster(r){
+    const candidates=[];
+    let batch;
+    do {
+      batch=await call('candidates',{id:r.id,offset:candidates.length});
+      candidates.push(...batch);
+    } while(batch.length===1000);
+    return candidates;
   }
-
+  function setupEntry(){
+    const form=root.querySelector('[data-form=vendor-entry]');
+    const input=$('pmFind'), results=$('pmEligibleList'), chosen=$('pmChosen');
+    const r=requirement, picked=new Map();
+    form.picked=picked;
+    let all;
+    function render(){
+      chosen.innerHTML=[...picked.values()].map(p=>`<button type="button" class="secondary" data-drop="${p.id}" title="Remove ${html(p.name)}">${html(p.name)} ×</button>`).join('');
+      $('pmNominate').disabled=!picked.size;
+      $('pmNominate').textContent=picked.size?'Submit '+picked.size+' selected':'Submit names';
+      const matches=all?.filter(p=>!picked.has(p.id)&&(p.name+' '+p.reference).toLowerCase().includes(input.value.trim().toLowerCase()));
+      results.innerHTML=matches?matches.length?matches.map(p=>`<button type="button" class="secondary" data-add="${p.id}">${html(p.name)} <small>${html(p.reference)}</small></button>`).join(''):empty('No eligible matches.'):'Loading…';
+      results.hidden=false;
+    }
+    input.addEventListener('focus',async()=>{
+      render();
+      try{
+        all??=await eligibleRoster(r);
+        if(form.isConnected&&document.activeElement===input) render();
+      }catch(e){if(form.isConnected) results.textContent=errorMessage(e);}
+    });
+    input.addEventListener('input',render);
+    form.addEventListener('click',e=>{
+      const control=e.target.closest('[data-add],[data-drop]');
+      if(!control) return;
+      if(control.dataset.add){
+        if(picked.size>=r.invitation.remaining) return toast('Your remaining quota is '+r.invitation.remaining);
+        picked.set(control.dataset.add,all.find(p=>p.id===control.dataset.add));
+      }else picked.delete(control.dataset.drop);
+      input.value='';
+      render();
+      results.hidden=true;
+    });
+    form.addEventListener('focusout',e=>{if(!form.contains(e.relatedTarget)) results.hidden=true;});
+    results.hidden=true;
+  }
+  async function bookingChange(id,replace) {
+    const person=requirement.people.find(p=>p.person_id===id);
+    const candidates=replace?await eligibleRoster(requirement):[];
+    if(replace&&!candidates.length) throw Error('No available certified substitutes. Use Back out to release this booking.');
+    showDialog(replace?'Replace proctor':'Back out',`<strong>${html(person.name)} · ${html(requirement.customer)}</strong>
+      <p>${replace?'The current proctor will be released. Talview will review your replacement before confirming.':'This releases this proctor and records the shortfall for your organization.'}</p>
+      ${replace?field('Certified replacement',`<select name="replacement" required>${option('','Choose replacement…')}${candidates.map(p=>option(p.id,p.name+' · '+p.reference)).join('')}</select>`):''}
+      <input type="hidden" name="person_id" value="${html(id)}"><input type="hidden" name="updated" value="${html(person.updated)}">`,
+      replace?'replace_booking':'withdraw_booking',replace?'Submit replacement':'Confirm backout');
+  }
   function showDialog(title,body,formName,submit='Save') {
     if(!dialog.open) dialog.showModal();
     dialog.innerHTML=`<form data-form="${formName}"><div class="pm-heading"><h2 id="pmDialogTitle">${html(title)}</h2>
@@ -318,11 +457,11 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
     showDialog(duplicate?'Duplicate requirement':editing?'Edit requirement':'New requirement',`
       <div id="pmSlotRows">${rows.map(row=>slotRow(row,duplicate)).join('')}</div>
       ${!r.id?`<div class="pm-actions">${button('+ Add row','add-slot')}${button('Import CSV','import-slots')}${button('Download template','slot-template')}</div>`:''}
-      ${r.id?`<details class="pm-extra"><summary>Additional details</summary>
+      <details class="pm-extra"><summary>Additional details</summary>
       <div class="row">${field('End time',`<input name="local_end" type="datetime-local" value="${duplicate?'':html(localInput(r.ends_at,r.timezone))}">`)}
       ${field('Response deadline',`<input name="local_deadline" type="datetime-local" value="${duplicate?'':html(localInput(r.deadline,r.timezone))}">`)}</div>
       ${field('Vendor instructions',`<textarea name="instructions" maxlength="5000">${html(r.instructions)}</textarea>`)}
-      ${field('Internal notes',`<textarea name="notes" maxlength="5000">${html(r.notes)}</textarea>`)}</details>`:''}
+      ${field('Internal notes',`<textarea name="notes" maxlength="5000">${html(r.notes)}</textarea>`)}</details>
       <input type="hidden" name="timezone" value="${html(r.timezone||'Asia/Kolkata')}">
       <input type="hidden" name="id" value="${editing?html(r.id):''}"><input type="hidden" name="revision" value="${r.revision||''}">
       <input type="hidden" name="copied_from" value="${duplicate?html(r.id):''}">`,
@@ -331,6 +470,9 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
   }
   function redrawSlotActions(){
     const rows=dialog.querySelectorAll('[data-slot]');
+    const extra=dialog.querySelector('.pm-extra');
+    extra.hidden=rows.length>1;
+    for(const input of extra.querySelectorAll('input,textarea')) input.disabled=extra.hidden;
     for(const remove of dialog.querySelectorAll('.pm-remove-row')) remove.hidden=rows.length===1;
     dialog.querySelector('button[type=submit]').textContent=rows.length>1?'Save '+rows.length+' drafts':
       dialog.querySelector('[name=copied_from]').value?'Save duplicate':'Save requirement';
@@ -371,12 +513,19 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
     }));
     if(rows.length===1) {
       const {start_date,start_time,...details}=args;
-      return change('save_requirement',{...details,...rows[0]});
+      await change('save_requirement',{...details,...rows[0]},'Requirement saved');
+      if(requirement?.state==='draft'&&!requirement.past) publishForm();
+      return;
     }
     const result=await call('quick_requirements',{rows});
     dialog.close();
     toast(`${result.length} drafts saved`);
     await changeTab('requirements');
+    showDialog('Review & publish',`<p>All ${result.length} requirements are saved as drafts.</p>
+      ${button('Keep as drafts','dismiss')}
+      ${table(['Customer','Start (IST)','Allocation','Count',''],result.map((r,i)=>[
+        html(rows[i].customer),html(rows[i].local_start.replace('T',' ')),html(rows[i].mode),rows[i].required,
+        button('Review & publish','review-slot',r.id)]))}`,'none','');
   }
   function publishShared(){
     const rows=[...draftSelection.values()];
@@ -392,13 +541,14 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
           v.contacts.filter(c=>c.notify).map(c=>c.email).join(', ')||'No notification contacts':'Contacts in vendor settings')+'</small>')).join('')}</div>`,
       'publish-shared','Publish '+rows.length+' requirements');
   }
-  function publishForm(reallocate=false) {
-    const r=requirement;
+  function publishForm(reallocate=false,r=requirement) {
     const fixed=r.mode==='fixed';
     const invited=new Map(r.vendors.map(v=>[v.vendor_id,v]));
     const options=context.vendors.filter(v=>reallocate?invited.has(v.id):v.active);
-    showDialog(reallocate?'Reallocate fixed quotas':'Preview vendor invitations',`
-      <p>${html(r.reference)} · ${html(r.customer)} · ${r.required} required</p>
+    showDialog(reallocate?'Reallocate fixed quotas':'Review & publish',`
+      ${slotTitle(r)}<p>${r.required} required · ${fixed?'Fixed':'Shared'}</p>
+      ${reallocate?'':button('Keep as draft','dismiss')}
+      <input type="hidden" name="id" value="${html(r.id)}"><input type="hidden" name="revision" value="${html(r.revision)}">
       <p class="hint">${fixed?'The vendor quotas must add up to the target.':'Each selected vendor can nominate up to the full target.'}</p>
       ${reallocate?field('New target',`<input type="number" min="1" max="10000" name="required" value="${r.required}" required>`):''}
       ${reallocate?'':button('Select external vendors','all-vendors')+button('Clear selection','clear-vendors')}
@@ -412,17 +562,14 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
           <small>${html(v.internal?'Internal':recipients.join(', ')||(context.manage?'No notification contacts':'Contacts managed in vendor settings'))}</small></div>`;
       }).join('')}</div>`,reallocate?'reallocate':'publish',reallocate?'Save quotas':'Publish requirement');
   }
-  async function picker(mode) {
-    const isDirect=mode==='direct';
+  async function picker() {
     const picked=new Map();
-    showDialog(isDirect?'Assign directly':'Nominate proctors',`
-      <p class="hint">${isDirect?'Proctors selected here fill this requirement directly. External vendors will see their own confirmed booking in WorkLog.':
-        'Search your eligible directory and select one or more proctors.'}</p>
+    showDialog('Assign directly',`
+      <p class="hint">Each vendor will see its own confirmed bookings in WorkLog.</p>
       ${search('candidateSearch')}<div class="pm-actions">${button('Select all results','pick-all')}${button('Clear selection','pick-clear')}
         <strong id="pmPickerCount">0 selected</strong></div><div id="pmCandidates" class="pm-checklist"></div>
-      `, 'pick', isDirect?'Preview assignment':'Preview nominations');
+      `, 'pick', 'Preview assignment');
     const form=dialog.querySelector('form');
-    form.dataset.mode=mode;
     let request=0,timer;
     const control=form.elements.candidateSearch;
     const update=async()=>{
@@ -472,36 +619,31 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
       `, 'commit-decision',label);
     dialog.querySelector('form').decision={action,people,revision:requirement.revision};
   }
-  function uploadForm() {
-    pendingPreview=null;
-    showDialog('Paste or upload nominations',`<p class="hint">Paste one email or name per row, or upload a CSV with a Name or Email column.
-      Use up to 1,000 rows per batch.</p>
-      ${button('Download nomination template','nomination-template')}
-      ${field('Names or emails', '<textarea name="entries" placeholder="Paste names or emails"></textarea>')}
-      ${field('Nomination CSV','<input name="file" type="file" accept=".csv,text/csv">')}`, 'preview-upload','Preview matches');
+  async function certifiedTemplate(){
+    const r=requirement;
+    const people=await eligibleRoster(r);
+    if(!people.length) throw Error('No eligible certified proctors for this requirement.');
+    download(r.reference+'-certified.csv',[['Proctor ID','Proctor name'],...people.map(p=>[p.id,p.name])]);
   }
-  async function previewUpload(form) {
-    const rows=parseProctorRows(form.elements.file.files[0]?await form.elements.file.files[0].text():form.elements.entries.value);
-    if(!rows.length) throw new Error('Paste names or choose a CSV.');
-    const header=rows[0].map(value=>value.toLowerCase());
-    const emailIndex=header.findIndex(value=>['email','email address','proctor email'].includes(value));
-    const nameIndex=header.findIndex(value=>['name','full name','proctor name'].includes(value));
-    const hasHeader=emailIndex>=0||nameIndex>=0;
-    const entries=(hasHeader?rows.slice(1):rows).map(row=>{
-      if(hasHeader) return row[emailIndex]||row[nameIndex]||'';
-      if(row.length!==1) throw new Error('CSV files with multiple columns need a Name or Email header.');
-      return row[0];
+  function uploadForm(){
+    showDialog('Upload certified proctors',`<p>Keep the header and only the rows you want to nominate. Leave the IDs intact.</p>
+      ${button('Download certified template','certified-csv')}
+      ${field('Nomination CSV','<input name="file" type="file" accept=".csv,text/csv" required>')}`, 'preview-upload','Review nominations');
+  }
+  async function previewUpload(file){
+    const [headers,...rows]=parseProctorRows(await file.text());
+    const index=headers?.findIndex(h=>h.toLowerCase()==='proctor id');
+    if(!(index>=0)||!rows.length) throw Error('Use the certified template and keep at least one proctor.');
+    const eligible=new Map((await eligibleRoster(requirement)).map(p=>[p.id,p]));
+    const seen=new Set();
+    const people=rows.map((row,i)=>{
+      const id=row[index]?.toLowerCase();
+      if(!eligible.has(id)) throw Error('Row '+(i+2)+' is unavailable. Download a fresh certified template.');
+      if(seen.has(id)) throw Error('Duplicate proctor on row '+(i+2));
+      seen.add(id);
+      return eligible.get(id);
     });
-    if(entries.some(entry=>entry.toLowerCase()==='replace-me@example.test')) throw Error('Replace the example with a proctor email or name.');
-    if(!entries.length) throw new Error('There are no data rows to preview.');
-    const preview=await call('preview',{id:requirement.id,entries});
-    pendingPreview=preview.rows.filter(row=>!row.issue).map(row=>({id:row.person_id,name:row.name}));
-    const ready=preview.available&&!preview.excess&&!preview.rows.some(row=>row.issue);
-    showDialog('Review CSV matches',`<p>${pendingPreview.length} matched · ${preview.remaining} remaining</p>
-      ${!preview.available?'<p class="error">This requirement is closed for nominations.</p>':''}
-      ${preview.excess?`<p class="error">Remove ${preview.excess} entries to stay within your quota.</p>`:''}
-      ${table(['Row','Entry','Proctor','Result'],preview.rows.map(row=>[row.row,html(row.input),html(row.name),html(row.issue||'Ready')]))}
-      ${button('Start a new preview','upload')}`, 'commit-upload',ready?'Submit nominations':'');
+    reviewSelection('nominate',people);
   }
   function renderVendors() {
     root.innerHTML=`<section class="panel pm-panel"><div class="pm-heading"><h2>Vendor settings</h2>${button('Add vendor','edit-vendor','',false)}</div>
@@ -635,7 +777,24 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
     if(busy) return;
     error();
     try {
-      if(command==='tab') await changeTab(value);
+      if(command==='monthly') monthlyReport();
+      else if(command==='summary-csv'||command==='assignments-csv'){
+        const report=$('pmReport').report;
+        const type=command.split('-')[0];
+        download('worklog-'+report.month+'-'+type+'.csv',report[type]);
+      }
+      else if(command==='replace'||command==='withdraw') await bookingChange(value,command==='replace');
+      else if(['assign-one','not-assigned-one','unassign-one'].includes(command)){
+        const action={'assign-one':'assign','not-assigned-one':'not_assigned','unassign-one':'unassign'}[command];
+        const p=requirement.people.find(p=>p.person_id===value);
+        reviewSelection(action,[{...p,id:value}]);
+      }
+      else if(command==='tab') await changeTab(value);
+      else if(command==='review-slot'){
+        dialog.close();
+        await openDetail(value);
+        if(requirement?.state==='draft'&&!requirement.past) publishForm();
+      }
       else if(command==='detail') await openDetail(value);
       else if(command==='page') {offset=Math.max(0,offset+Number(value)*50);await loadList();}
       else if(command==='draft-page'||command==='draft-clear'){
@@ -678,23 +837,23 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
       } else if(command==='directory-template'){
         download('worklog-proctors.csv',[['Name','Email','Vendor','Active','Certifications'],
           ['Example Proctor','replace-me@example.test',context.vendors.find(v=>v.active&&!v.internal)?.code||'','Yes',sheetCustomers().slice(0,2).join('|')]]);
-      } else if(command==='nomination-template') download('worklog-nominations.csv',[['Email','Name'],['replace-me@example.test','Example Proctor']]);
+      } else if(command==='certified-csv') await certifiedTemplate();
       else if(command==='all-vendors'||command==='clear-vendors'){
         const ids=new Set(context.vendors.filter(v=>!v.internal&&v.active).map(v=>v.id));
         for(const box of dialog.querySelectorAll('[name=vendor]')) box.checked=command==='all-vendors'&&ids.has(box.value);
       }
       else if(command==='edit') requirementForm(requirement);
       else if(command==='duplicate') requirementForm(requirement,true);
-      else if(command==='publish'||command==='reallocate') publishForm(command==='reallocate');
-      else if(command==='direct'||command==='nominate') await picker(command);
+      else if(command==='publish') publishForm();
+      else if(command==='reallocate') publishForm(true,await call('detail',{id:value}));
+      else if(command==='direct') await picker();
       else if(command==='pick-all'||command==='pick-clear') {
         const form=dialog.querySelector('form');
         if(command==='pick-all') for(const p of currentCandidates) form.picked.set(p.id,p);
         else form.picked.clear();
         form.paint();
       } else if(command==='select-eligible'||command==='clear-selection') {
-        selection=new Set(command==='select-eligible'?shownPeople().filter(p=>p.certified&&!p.conflict&&
-          ['pending','standby','review_required','unassigned'].includes(p.status)).map(p=>p.person_id):[]);
+        selection=new Set(command==='select-eligible'?requirement.people.filter(p=>canAssign(p)&&p.status!=='unassigned').map(p=>p.person_id):[]);
         renderDetail();
       } else if(['assign','not_assigned','unassign'].includes(command)) {
         reviewSelection(command,requirement.people.filter(p=>selection.has(p.person_id)).map(p=>({...p,id:p.person_id})));
@@ -702,7 +861,10 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
         confirm('close_response','Close my response',
           `Record no availability for your remaining ${requirement.invitation.remaining} places on ${requirement.reference}?`);
       } else if(command==='reopen') {
-        confirm('reopen','Reopen vendor response','Allow this vendor to respond again, subject to remaining quota and coverage?',value);
+        const slotId=control.closest('tr').querySelector('[data-pm=detail]').dataset.value;
+        const slot=list.find(r=>r.id===slotId);
+        confirm('reopen','Reopen vendor response','Allow this vendor to respond again for '+slot.reference+'?',value);
+        dialog.querySelector('form').slot=slot;
       } else if(command==='cancel') {
         confirm('cancel','Cancel requirement',`Cancel ${requirement.reference} and release its bookings?`);
       } else if(command==='upload') uploadForm();
@@ -726,7 +888,7 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
         dialog.querySelector('[name=vendor_id]').onchange=()=>dialog.querySelector('[name=notify]').checked=false;
       } else if(command==='export') await exportHistory();
       else if(command==='roster-export') download(`${requirement.reference}-roster.csv`,[['Proctor','Reference','Vendor','Decision','Source'],
-        ...requirement.people.map(p=>[p.name,p.reference,p.vendor,states[p.status]||p.status,p.source==='talview_direct'?'Talview direct':'Vendor nomination'])]);
+        ...requirement.people.map(p=>[p.name,p.reference,p.vendor,p.withdrawn?(p.replacement?'Replaced by '+p.replacement:'Withdrew'):states[p.status]||p.status,p.source==='talview_direct'?'Talview direct':'Vendor nomination'])]);
       else if(command==='audit') {
         const rows=await call('audit',{id:requirement.id});
         showDialog('Activity history',rows.length?table(['When','Changed by','Action'],
@@ -734,7 +896,7 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
       } else if(command==='outbox') {
         currentOutbox=await call('outbox',{id:requirement.id});
         showDialog('Email queue',currentOutbox.length?table(['Vendor','Recipient','Subject','Status','Actions'],currentOutbox.map(q=>[
-          html(q.vendor),html(q.recipient||'Missing contact'),html(q.subject),html(q.state.replaceAll('_',' ')),
+          html(q.vendor),html(q.recipient||'Missing contact'),html(q.subject),html(q.state==='sent'?'Accepted by Mailgun':q.state.replaceAll('_',' ')),
           button('Preview','email-preview',q.id)+(q.state==='failed'&&context.manage?button('Retry','retry-email',q.id):'')])):empty('No queued emails.'),'none','');
       } else if(command==='email-preview') {
         const message=currentOutbox.find(item=>String(item.id)===value);
@@ -756,7 +918,10 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
     try {
       switch(form.dataset.form) {
         case 'list': draftSelection.clear();filters=args;offset=0;await loadList();break;
-        case 'people': peopleFilters=args;renderDetail();break;
+        case 'utilization': await utilization(args);break;
+        case 'vendor-entry': reviewSelection('nominate',[...form.picked.values()]);break;
+        case 'withdraw_booking':
+        case 'replace_booking': await change(form.dataset.form,args,form.dataset.form==='replace_booking'?'Replacement submitted for approval':'Booking released');break;
         case 'read-slots': requirementForm({},false,readSlots(await form.elements.file.files[0].text()));break;
         case 'save-requirement': await saveSlots(form,args);break;
         case 'publish-shared': {
@@ -773,10 +938,10 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
         case 'publish':
         case 'reallocate': {
           const vendors=fields.getAll('vendor').map(id=>({id,quota:Number(fields.get('quota-'+id))||null}));
-          await change(form.dataset.form,{vendors,required:args.required},form.dataset.form==='publish'?'Requirement published':'Quotas updated');
+          await change(form.dataset.form,{id:args.id,revision:args.revision,vendors,required:args.required},form.dataset.form==='publish'?'Requirement published':'Quotas updated');
           break;
         }
-        case 'pick': reviewSelection(form.dataset.mode==='direct'?'direct_assign':'nominate',[...form.picked.values()]);break;
+        case 'pick': reviewSelection('direct_assign',[...form.picked.values()]);break;
         case 'commit-decision': {
           const {action,people,revision}=form.decision;
           const ids=people.map(p=>p.id);
@@ -784,9 +949,9 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
             action==='direct_assign'?'Direct assignment saved':action==='nominate'?'Nominations submitted':'Decisions saved');
           break;
         }
-        case 'confirm': await change(args.operation,{vendor_id:args.value});break;
-        case 'preview-upload': await previewUpload(form);break;
-        case 'commit-upload': await change('nominate',{ids:pendingPreview.map(p=>p.id)},'Nominations submitted');break;
+        case 'confirm': await change(args.operation,{vendor_id:args.value,...(form.slot?{id:form.slot.id,revision:form.slot.revision}:{})});break;
+        case 'preview-upload': await previewUpload(form.elements.file.files[0]);break;
+
         case 'update-email': {
           const person=form.emailRecord;
           await call('update_proctor_email',{id:person.id,previous_email:person.email,email:args.email.trim()});
@@ -819,10 +984,14 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
         const current=await call('detail',{id:old.id});
         if(cycle!==generation||!active()||dialog.open||busy||requirement!==old) return;
         if(JSON.stringify(current)===JSON.stringify(old)) return;
-        requirement=current;
+        if(root.querySelector('[data-form=vendor-entry]')?.picked.size) {
+          error('This requirement changed. Review your selection before submitting.');
+          return;
+        }
         if(root.contains(document.activeElement)&&document.activeElement.matches('input:not([type=checkbox]),select,textarea')) {
-          error('This requirement changed. Apply your filters to see the latest details.');
+          error('This requirement changed. Reopen it to review the updated assignments.');
         } else {
+          requirement=current;
           renderDetail();
           if(selection.size) error('This requirement changed. Review the updated data and your selection before saving.');
         }
@@ -840,7 +1009,7 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
     if(event.target.name!=='pmRosterSelection') return;
     if(event.target.checked) selection.add(event.target.value);
     else selection.delete(event.target.value);
-    $('pmSelected').textContent=`${selection.size} selected`;
+    $('pmDecisions').innerHTML=decisionControls();
   });
   for(const target of [root,nav,dialog]) target.addEventListener('click',clicked);
   for(const target of [root,dialog]) target.addEventListener('submit',submitted);

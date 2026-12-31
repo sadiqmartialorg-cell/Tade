@@ -52,3 +52,36 @@
   .pm-slot { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .pm-slot .field:nth-child(3) { grid-column: 1 / -1; }
 }
+
+.pm-meter { display:grid; gap:3px; min-width:150px; font-size:12px; margin-bottom:7px; }
+.pm-meter progress { width:100%; height:9px; accent-color:var(--green); }
+.pm-meter button { justify-self:start; }
+.pm-slot-heading { justify-content:flex-start; }
+.pm-slot-title { flex:1 1 270px; }
+.pm-slot-title span { color:var(--muted); font-weight:600; font-size:15px; }
+.pm-slot-title h2 { font-size:clamp(23px,2vw,30px); overflow-wrap:anywhere; }
+.pm-slot-title h3 { font-size:clamp(18px,1.7vw,24px); margin:2px 0; color:var(--blue); }
+.pm-slot-title small { font-size:14px; }
+.pm-status details { margin-left:auto; }
+.pm-panel summary, #pmReport summary { cursor:pointer; font-weight:600; }
+.pm-options .pm-actions { margin-top:8px; }
+.pm-table [data-pm=detail] { font-size:14px; font-weight:600; white-space:nowrap; }
+.pm-table td:has(.pm-entry) { padding:12px; background:#f7faff; }
+.pm-entry-line,.pm-empty-response { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.pm-lookup { flex:1 1 245px; min-width:0; }
+.pm-lookup input { width:100%; }
+.pm-suggestions { max-height:210px; overflow:auto; background:white; box-shadow:0 4px 10px #162c5014; }
+.pm-suggestions button { display:block; width:100%; text-align:left; background:white; border-bottom:1px solid var(--line); }
+.pm-suggestions button:is(:hover,:focus-visible) { background:#e7f0ff; }
+.pm-empty-response { border-top:1px solid var(--line); padding-top:10px; margin-top:10px; color:var(--muted); }
+#pmChosen:not(:empty) { margin-top:8px; }
+#pmDecisions:not(:empty) { position:sticky; bottom:0; padding:10px; background:white; border-top:1px solid var(--line); }
+#pmDialog:has(#pmReport) { width:min(1060px,calc(100vw - 28px)); }
+#pmReport .pm-table { max-height:45vh; }
+#pmReport th { position:sticky; top:0; }
+
+
+button.action-icon:not([hidden]) { display:inline-flex; justify-content:center; align-items:center; min-width:36px; min-height:36px; padding:7px; vertical-align:middle; }
+.action-icon svg { width:19px; height:19px; stroke:currentColor; stroke-width:1.9; fill:none; stroke-linecap:round; stroke-linejoin:round; pointer-events:none; }
+.action-icon span { pointer-events:none; }
+button.action-icon:focus-visible { outline:2px solid var(--blue); outline-offset:2px; }

@@ -3,13 +3,13 @@ const id='e84c4224-93c4-4fa4-a7f8-c10fcc29008d';
 const proctor={id:'e84c4224-93c4-4fa4-a7f8-c10fcc29008c',name:'Synthetic Sai Proctor',reference:'E84C4224',vendor:'Sai',email:'synthetic@example.test'};
 const vendorId='e84c4224-93c4-4fa4-a7f8-c10fcc29008b';
 const role=new URL(location.href).searchParams.get('fixture');
-const vendor=role==='vendor'||role==='email';
+const vendor=role==='entry'||role==='changes'||role==='vendor'||role==='email';
 let correction='temporary@dummy.invalid';
 const module={key:'proctor_management',name:'Proctor Management'};
 const booked=()=>localStorage.getItem('worklog-pm-booked')==='yes';
 const summary=()=>({id,reference:'TV-001',customer:'GMAT',starts_at:'2031-06-03T03:30:00Z',
-  timezone:'Asia/Kolkata',state:'draft',filled:booked(),past:false,
-  ...(vendor?{invitation:null}:{required:1,nominations:0,assigned:Number(booked()),remaining:Number(!booked()),mode:'shared',
+  timezone:'Asia/Kolkata',state:role==='entry'||role==='changes'?'open':'draft',filled:booked(),past:false,
+  ...(vendor?{invitation:role==='entry'?{available:true,remaining:2,quota:2,submitted:0}:null}:{required:1,nominations:0,assigned:Number(booked()),remaining:Number(!booked()),mode:'shared',
     review:0,revision:booked()?3:2,unanswered:0,shortage:0})});
 export function createClient() {
   return {auth:{onAuthStateChange(){},getSession:async()=>({data:{session:{access_token:'synthetic'}}})},
@@ -40,9 +40,11 @@ export function createClient() {
         localStorage.setItem('worklog-test-rows','2');
         return {data:[{id},{id:vendorId}]};
       }
-      if(action==='list') return {data:vendor&&!booked()?[]:[summary()]};
+      if(action==='utilization') return {data:[{person_id:proctor.id,name:proctor.name,vendor:proctor.vendor,
+        minutes:90,date:args.month+'-05',starts_at:'2031-06-03T03:30:00Z',timezone:'Asia/Kolkata',reference:'TV-001'}]};
+      if(action==='list') return {data:vendor&&!booked()&&!['changes','entry'].includes(role)?[]:[summary()]};
       if(action==='detail') return {data:{...summary(),instructions:'',notes:vendor?'':'Private test note',vendors:[],
-        people:booked()?[{person_id:proctor.id,name:proctor.name,reference:proctor.reference,vendor:'Sai',vendor_id:vendorId,
+        people:booked()||role==='changes'?[{person_id:proctor.id,name:proctor.name,reference:proctor.reference,vendor:'Sai',vendor_id:vendorId,
           source:'talview_direct',status:'assigned',certified:true}]:[]}};
       if(action==='candidates') return {data:[proctor]};
       if(action==='decision'&&args.decision==='direct_assign'&&args.ids.length===1&&args.ids[0]===proctor.id&&args.revision===2) {
@@ -65,6 +67,47 @@ window.addEventListener('DOMContentLoaded',async()=>{
     await delay();
   }
   try {
+    if(role==='changes'){
+      await click('TV-001');
+      await click('Replace');
+      check(document.querySelector('#pmDialog [name=replacement]')?.options.length===2,'Missing substitute');
+      await click('Close');
+      await click('Back out');
+      check(button('Confirm backout'),'Missing confirmation before releasing a booking');
+      document.body.setAttribute('data-pm-test','PASS');
+      return;
+    }
+    if(role==='entry'){
+      await click('TV-001');
+      const field=document.querySelector('#pmFind');
+      check(field?.closest('tr'),'Missing inline search');
+      field.focus();
+      await delay();
+      field.value='synthetic';
+      field.dispatchEvent(new Event('input'));
+      document.querySelector('[data-add]').click();
+      await click('Submit 1 selected');
+      check(document.querySelector('#pmDialog').textContent.includes(proctor.name),'Nomination missing');
+      await click('Close');
+      await click('Upload CSV');
+      const file=new DataTransfer();
+      file.items.add(new File(['Proctor ID,Proctor name\r\n'+proctor.id+','+proctor.name],'team.csv',{type:'text/csv'}));
+      document.querySelector('#pmDialog [name=file]').files=file.files;
+      await click('Review nominations');
+      for(let i=0;i<20&&!button('Submit nominations');i++) await delay();
+      check(button('Submit nominations'),'Missing certified file review');
+      document.body.setAttribute('data-pm-test','PASS');
+      return;
+    }
+    if(role==='month'){
+      await click('History');
+      await click('Monthly utilization');
+      await delay();
+      check(document.querySelector('#pmReport')?.textContent.includes(proctor.name),'Monthly totals missing');
+      check(document.querySelector('#pmReport').report.summary[1][4]==='1.50','Incorrect scheduled hours');
+      document.body.setAttribute('data-pm-test','PASS');
+      return;
+    }
     if(role==='email'){
       await click('Directory');
       await click('Add email');
@@ -90,6 +133,8 @@ window.addEventListener('DOMContentLoaded',async()=>{
       const rows=dlg.querySelectorAll('[data-slot]');
       check(rows.length===2&&rows[0].querySelector('[name=start_date]').value==='2095-12-23'
         &&rows[0].querySelector('[name=start_time]').value==='13:00'&&rows[1].querySelector('[name=start_time]').value==='00:05','Split date/time import failed');
+      const close=document.querySelector('#pmDialog [aria-label=Close]');
+      check(close?.querySelector('svg')&&close.title==='Close','Missing accessible close icon');
       await click('Close');
       await click('TV-001');
       await click('Edit');
@@ -100,6 +145,9 @@ window.addEventListener('DOMContentLoaded',async()=>{
       localStorage.removeItem('worklog-slot-saved');
       await click('Save requirement');
       check(localStorage.getItem('worklog-slot-saved')==='yes','Edited slot missing');
+      check(button('Keep as draft')&&button('Publish requirement'),'Missing save to review step');
+      await click('Keep as draft');
+      check(button('Review & publish'),'No review action on saved draft');
       document.body.setAttribute('data-pm-test','PASS');
       return;
     }
@@ -123,6 +171,8 @@ window.addEventListener('DOMContentLoaded',async()=>{
       next.querySelector('[name=customer]').value='Learnosity';
       await click('Save 2 drafts');
       check(localStorage.getItem('worklog-test-rows')==='2','Bulk entry failed '+dlg.textContent);
+      check(button('Keep as drafts'),'Bulk review missing');
+      await click('Keep as drafts');
       document.querySelector('#usersNav').click();await delay();
       for(let i=0;i<30&&document.querySelector('#openCreateUserButton').disabled;i++) await delay();
       document.querySelector('#openCreateUserButton').click();

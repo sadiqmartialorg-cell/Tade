@@ -48,6 +48,13 @@ select label,(date_trunc('day',now() at time zone 'Asia/Kolkata') at time zone '
 from (values ('Synthetic midnight yesterday',interval '-1 microsecond'),
              ('Synthetic midnight today',interval '0'),('Synthetic midnight tomorrow',interval '1 day')) t(label,shift);
 
+-- Assigned history must be scoped by vendor and slot-local month.
+insert into proctor_management.nominations(requirement_id,person_id,vendor_id,vendor_name,person_name,source,consumes_quota,status)
+select r.id,p.id,v.id,v.name,p.name,'vendor',true,'assigned'
+from proctor_management.requirements r cross join proctor_management.people p
+join proctor_management.vendors v on v.id=p.vendor_id
+where r.customer='Synthetic midnight yesterday' and p.email='pm-sai-1@example.test';
+
 create function pg_temp.pm_call(action text,args jsonb default '{}') returns jsonb language sql as $$
   select public.proctor_management_api(action,args)
 $$;
@@ -116,6 +123,14 @@ begin
   result:=pg_temp.pm_call('directory','{"search":"updated@synthetic.org"}')->0;
   perform pg_temp.pm_assert(result->>'vendor_id'=sai::text and (result->>'active')::boolean=false and result->>'name'='Directory correction'
     and result->>'id'=pg_temp.pm_user(10)::text and result->'certifications'='["metro"]','only email changed and identity retained');
+  original:=jsonb_build_object('month',to_char((now() at time zone 'Asia/Kolkata')::date-1,'YYYY-MM'),'search','Synthetic midnight');
+  result:=pg_temp.pm_call('utilization',original);
+  perform pg_temp.pm_assert(jsonb_array_length(result)=1 and result->0->>'minutes' is null,'history counts past bookings even when duration unknown');
+  perform pg_temp.pm_as(3);
+  perform pg_temp.pm_assert(pg_temp.pm_call('utilization',original)='[]'::jsonb,'other vendor history is private');
+  perform pg_temp.pm_as(2);
+  perform pg_temp.pm_assert(jsonb_array_length(pg_temp.pm_call('utilization',original))=1,'own vendor sees historical bookings');
+  perform pg_temp.pm_as(1);
   direct:=pg_temp.pm_new('GMAC',2,3);
   direct_person:=pg_temp.pm_call('candidates',direct||'{"search":"pm-sai-1@example.test"}')->0;
   perform pg_temp.pm_assert(direct_person is not null,'GMAC accepts GMAT certification');
@@ -136,6 +151,36 @@ begin
   perform pg_temp.pm_reject('detail',direct,'Requirement unavailable');
   perform pg_temp.pm_reject('candidates',direct,'Requirement unavailable');
 
+  perform pg_temp.pm_as(1);
+  begin
+  perform pg_temp.pm_as(1);
+  result:=pg_temp.pm_call('list','{}')->0;
+  perform pg_temp.pm_assert(result ? 'progress','staff progress');
+  perform pg_temp.pm_as(2);
+  result:=pg_temp.pm_call('detail',direct)->'people'->0;
+  original:=jsonb_build_object('id',direct->'id','person_id',result->'person_id','updated',result->'updated',
+    'replacement',pg_temp.pm_call('candidates',direct)->0->'id');
+  perform pg_temp.pm_as(3);
+  perform pg_temp.pm_reject('withdraw_booking',original,'unavailable');
+  perform pg_temp.pm_as(2);
+  perform pg_temp.pm_reject('replace_booking',original||jsonb_build_object('replacement',original->>'person_id'),'certified proctor');
+  perform pg_temp.pm_call('replace_booking',original);
+  result:=pg_temp.pm_call('detail',direct);
+  perform pg_temp.pm_assert(jsonb_array_length(result->'people')=2 and result->'people'->0->>'withdrawn'='true'
+    and result->'people'->1->>'status'='pending','replacement requires staff confirmation');
+  perform pg_temp.pm_reject('withdraw_booking',original,'Booking unavailable');
+  perform pg_temp.pm_as(1);
+  detail:=pg_temp.pm_call('detail',direct);
+  perform pg_temp.pm_assert(detail->>'assigned'='0','replacement releases coverage');
+  perform pg_temp.pm_call('decision',detail||jsonb_build_object('decision','assign','ids',jsonb_build_array(original->>'replacement')));
+  perform pg_temp.pm_as(2);
+  result:=pg_temp.pm_call('detail',direct)->'people'->1;
+  perform pg_temp.pm_call('withdraw_booking',jsonb_build_object('id',direct->'id','person_id',result->>'person_id','updated',result->>'updated'));
+  perform pg_temp.pm_as(1);
+  perform pg_temp.pm_assert(pg_temp.pm_call('detail',direct)->>'assigned'='0','withdrawal releases a confirmed seat');
+
+    raise sqlstate 'PX777';
+  exception when sqlstate 'PX777' then null; end;
   perform pg_temp.pm_as(1);
   shared:=pg_temp.pm_new('GMAT',7,4);
   shared:=pg_temp.pm_call('publish',shared||jsonb_build_object('vendors',members));
@@ -245,5 +290,17 @@ begin
   perform pg_temp.pm_call('import_people',sale);
   result:=pg_temp.pm_call('directory','{"search":"pm-import@example.test"}');
   perform pg_temp.pm_assert(jsonb_array_length(result)=1 and result->0->>'id'=first_id,'directory import preserves identity on repeat');
+end $$;
+
+reset role;
+do $$
+declare msg jsonb;
+begin
+  perform pg_temp.pm_assert(not has_function_privilege('authenticated','public.pm_claim_email(timestamptz)','execute'),'mail is scheduler only');
+  perform pg_temp.pm_assert(public.pm_claim_email(now()+interval '1 day') is null,'activation cutoff');
+  msg:=public.pm_claim_email(now()-interval '1 minute');
+  perform pg_temp.pm_assert(msg->>'recipient'='pm-nobody@example.test','only opted-in contacts are queued');
+  perform pg_temp.pm_assert(public.pm_claim_email(now()-interval '1 minute')->>'id' is distinct from msg->>'id','claimed mail cannot be taken twice');
+  perform public.pm_finish_email((msg->>'id')::bigint,'sent','synthetic');
 end $$;
 rollback;
