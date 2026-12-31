@@ -90,7 +90,7 @@ window.addEventListener('DOMContentLoaded',async()=>{
   try {
     if(role==='notify'){
       sessionStorage.removeItem('worklog-test-published');
-      await click('TV-001');
+      await click('TV-001 GMAT');
       await click('Review & publish');
       check(!sessionStorage.getItem('worklog-test-published'),'Review alone sent an invitation');
       await click('Publish requirement');
@@ -100,7 +100,7 @@ window.addEventListener('DOMContentLoaded',async()=>{
       return;
     }
     if(role==='roster'){
-      await click('TV-001');
+      await click('TV-001 GMAT');
       const head=document.querySelector('#pmRoster th input[type=checkbox]');
       const selected=()=>document.querySelectorAll('[name=pmRosterSelection]:checked').length;
       const filter=document.querySelector('#pmRosterSearch');
@@ -150,7 +150,11 @@ window.addEventListener('DOMContentLoaded',async()=>{
       sessionStorage.removeItem('worklog-test-reopened');
       await click('Reopen vendor response');
       check(sessionStorage.getItem('worklog-test-reopened')==='yes','Wrong requirement for reopen');
-      await click('TV-001');
+      const detail=button('TV-001 GMAT');
+      check(detail?.getAttribute('aria-label')==='Open requirement TV-001 GMAT','Missing requirement action');
+      check(getComputedStyle(detail,'::after').content!=='none','Missing chevron');
+      detail.closest('tr').cells[1].click();
+      await delay();
       const header=document.querySelector('.pm-slot-summary');
       check(header&&header.offsetHeight<(innerWidth<1000?185:122),'Header too tall '+header?.offsetHeight);
       const more=header.querySelector('summary');
@@ -160,7 +164,7 @@ window.addEventListener('DOMContentLoaded',async()=>{
       return;
     }
     if(role==='changes'){
-      await click('TV-001');
+      await click('TV-001 GMAT');
       await click('Replace');
       check(document.querySelector('#pmDialog [name=replacement]')?.options.length===2,'Missing substitute');
       await click('Close');
@@ -170,7 +174,7 @@ window.addEventListener('DOMContentLoaded',async()=>{
       return;
     }
     if(role==='entry'){
-      await click('TV-001');
+      await click('TV-001 GMAT');
       const field=document.querySelector('#pmFind');
       check(field?.closest('tr'),'Missing inline search');
       field.focus();
@@ -228,7 +232,7 @@ window.addEventListener('DOMContentLoaded',async()=>{
       const close=document.querySelector('#pmDialog [aria-label=Close]');
       check(close?.querySelector('svg')&&close.title==='Close','Missing accessible close icon');
       await click('Close');
-      await click('TV-001');
+      await click('TV-001 GMAT');
       await click('Edit');
       const date=dlg.querySelector('[name=start_date]'),time=dlg.querySelector('[name=start_time]');
       check(date.value==='2031-06-03'&&time.value==='09:00','Expected original IST start on edit');
@@ -279,7 +283,7 @@ window.addEventListener('DOMContentLoaded',async()=>{
     }
     if(role==='internal') {
       localStorage.removeItem('worklog-pm-booked');
-      await click('TV-001');
+      await click('TV-001 GMAT');
       await click('Assign directly');
       await click('Select all results');
       await click('Preview assignment');

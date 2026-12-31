@@ -279,6 +279,15 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
       <div id="pmReport"></div>`,'utilization','');
     dialog.querySelector('form').requestSubmit();
   }
+  function requirementCell(r) {
+    const selectable=tab==='requirements'&&!context.vendor&&r.state==='draft'&&r.mode==='shared';
+    const choice=selectable?check('draftChoice',r.id,'<span class="pm-sr">Select '+html(r.reference)+'</span>',draftSelection.has(r.id)):'';
+    const label=html(r.reference)+' '+html(r.customer);
+    return `<div class="pm-requirement">${choice}
+      <button type="button" data-pm="detail" data-value="${html(r.id)}" aria-label="Open requirement ${label}">
+        <span>${html(r.reference)}</span> ${html(r.customer)}
+      </button></div>`;
+  }
   function listResults() {
     let data;
     if(tab==='directory') {
@@ -290,8 +299,7 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
           p.active?'Active':'Inactive',...(context.manage?[button('Edit','edit-person',p.id)]:[])])):empty('No proctors found.');
     } else {
       data=list.length?table(['Requirement','Start','Status',...(context.vendor?['Your response']:['Target','Nominated','Assigned','Remaining','Vendor progress'])],
-        list.map(r=>[(tab==='requirements'&&!context.vendor&&r.state==='draft'&&r.mode==='shared'?
-          check('draftChoice',r.id,'<span class="pm-sr">Select '+html(r.reference)+'</span>',draftSelection.has(r.id)):'')+button(r.reference,'detail',r.id)+` <strong>${html(r.customer)}</strong>`,
+        list.map(r=>[requirementCell(r),
           html(dateTime(r.starts_at,r.timezone)),html(context.vendor?vendorStatus(r):internalStatus(r)),
           ...(context.vendor?[html(vendorCounts(r.invitation))]:[r.required,r.nominations,r.assigned,r.remaining,progress(r)])])):empty('No requirements match these filters.');
     }
@@ -840,7 +848,10 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
       <input type="hidden" name="value" value="${html(value)}">`, 'confirm',label);
   }
   async function clicked(event) {
-    const control=event.target.closest('[data-pm]');
+    let control=event.target.closest('[data-pm]');
+    if(!control && !event.target.closest('button, label, input, a') && !window.getSelection()?.toString()){
+      control=event.target.closest('#pmListResults tbody tr')?.querySelector('[data-pm=detail]');
+    }
     if(!control) return;
     const {pm:command,value}=control.dataset;
     if(command==='dismiss') {dialog.close();return;}

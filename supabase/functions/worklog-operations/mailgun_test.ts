@@ -6,7 +6,7 @@ const env:Record<string,string>={
   WORKLOG_MAILGUN_KEY:'fixture',
 }
 const message={id:42,recipient:'synthetic@example.test',subject:'Example',body:'{{WORKLOG_URL}}/?pm=42'}
-Deno.test('delivery is disabled until activation and requires a single recipient',async()=>{
+Deno.test('delivery is disabled until activation and requires a single vendor recipient',async()=>{
   const disabled=()=>{throw Error('Unexpected provider or queue call')}
   await deliverVendorMail({claim:disabled,finish:disabled},name=>name.endsWith('_START')?undefined:env[name],disabled)
   let calls=0
@@ -14,6 +14,25 @@ Deno.test('delivery is disabled until activation and requires a single recipient
     claim:async()=>calls++===0?{...message,recipient:'a@b.com,c@d.com'}:null,
     finish:async (_,state)=>{if(state!=='failed') throw Error('Multiple recipients allowed')},
   },name=>env[name],disabled)
+})
+Deno.test('each vendor message copies Managed Services once and keeps vendor recipients separate',async()=>{
+  const cc='managedservices@talview.com'
+  const recipients=['first@example.test','second@example.test',cc.toUpperCase()]
+  let index=0
+  const accepted=await deliverVendorMail({
+    claim:async()=>index<recipients.length?{...message,id:index,recipient:recipients[index]}:null,
+    finish:async (id,state)=>{
+      if(id!==index||state!=='sent') throw Error('Unexpected delivery result')
+      index++
+    },
+  },name=>env[name],async(_,init)=>{
+    const data=init?.body as FormData
+    const expectedCc=recipients[index].toLowerCase()===cc?[]:[cc]
+    if(data.getAll('to').length!==1||data.get('to')!==recipients[index]||
+      JSON.stringify(data.getAll('cc'))!==JSON.stringify(expectedCc)) throw Error('Incorrect recipients')
+    return Response.json({id:'fixture'})
+  })
+  if(accepted!==recipients.length) throw Error('Incorrect vendor or CC recipients')
 })
 Deno.test('provider acceptance, rejection and ambiguous timeouts are distinguished',async()=>{
   for(const [code,expected] of [[200,'sent'],[403,'failed'],[0,'uncertain']] as const){

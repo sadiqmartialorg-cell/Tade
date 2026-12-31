@@ -1,4 +1,5 @@
 type Message = {id:number,recipient:string,subject:string,body:string}
+const requirementCc='managedservices@talview.com'
 type Outcome = 'sent'|'failed'|'uncertain'
 type Queue = {
   claim:(since:string)=>Promise<Message|null>
@@ -23,6 +24,7 @@ export async function deliverVendorMail(queue:Queue,read:(key:string)=>string|un
     const form=new FormData()
     form.set('from','Talview WorkLog <worklog@'+domain+'>')
     form.set('to',message.recipient)
+    if(message.recipient.toLowerCase()!==requirementCc) form.set('cc',requirementCc)
     form.set('subject',message.subject.replace(/[\r\n]+/g,' '))
     form.set('text',message.body.replaceAll('{{WORKLOG_URL}}','https://talview-worklog.vercel.app'))
     form.set('o:tracking','no')
