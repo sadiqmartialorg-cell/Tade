@@ -160,10 +160,10 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
   }
   async function loadList(silent=false) {
     if(tab==='vendors') {renderVendors();return;}
-    if(silent&&draftSelection.size) return;
+    if(silent&&(draftSelection.size||dialog.open)) return;
     const cycle=++generation;
     const rows=await call(tab==='directory'?'directory':'list',{...filters,offset,history:tab==='history'});
-    if(cycle!==generation||!active()) return;
+    if(cycle!==generation||!active()||(silent&&dialog.open)) return;
     list=rows;
     if(silent && root.contains(document.activeElement)) {
       if(root.querySelector('#pmListResults')) root.querySelector('#pmListResults').innerHTML=listResults();
@@ -191,15 +191,28 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
   }
   function progress(r){
     if(!r.progress?.length) return '—';
-    const active=!r.past&&r.state==='open';
-    const bars=r.progress.map(v=>`<div class="pm-meter">
-      <strong>${html(v.vendor_name)}</strong>
-      <progress max="${v.quota}" value="${v.submitted}" aria-label="${html(v.vendor_name)} nominations"></progress>
-      <span>${v.submitted}/${v.quota} submitted · ${v.confirmed} assigned${v.closed_at?' · Closed':''}</span>
-      ${v.shortage?'<small>'+v.shortage+' unavailable</small>':''}
-      ${v.withdrawn?`<small>${v.withdrawn} withdrawn</small>`:''}
-      ${active&&v.closed_at?button('Reopen','reopen',v.vendor_id):''}</div>`).join('');
-    return bars+(active&&r.mode==='fixed'?button('Reallocate quotas','reallocate',r.id):'');
+    const bars=r.progress.map(v=>{
+      const name=html(v.vendor_name);
+      const label=name+': '+v.submitted+'/'+v.quota+' submitted · '+v.confirmed+' assigned'+(v.closed_at?' · Closed':'');
+      const height=v.quota>0?Math.min(100,100*v.submitted/v.quota):0;
+      return `<span class="pm-vendor-bar" title="${label}">
+        <span class="pm-bar-track"><span style="height:${height}%"></span></span>
+        <span class="pm-bar-label">${name}</span></span>`;
+    }).join('');
+    return `<button type="button" class="pm-chart" data-pm="progress" data-value="${html(r.id)}"
+      aria-label="Vendor progress for ${html(r.reference)}. Bars show submissions against quota. Open breakdown." aria-haspopup="dialog">${bars}</button>`;
+  }
+  function showProgress(slot){
+    const editable=!slot.past&&slot.state==='open';
+    const rows=slot.progress.map(v=>[
+      html(v.vendor_name),v.quota,v.submitted,v.confirmed,v.shortage,v.withdrawn,
+      v.closed_at?'Closed':v.submitted>=v.quota?'Complete':v.submitted?'Partial':'Awaiting reply',
+      editable&&v.closed_at?button('Reopen','reopen',v.vendor_id):''
+    ]);
+    showDialog('Vendor progress',`${slotTitle(slot)}
+      ${table(['Vendor','Quota','Submitted','Assigned','Unavailable','Withdrawn','Response',''],rows)}
+      ${editable&&slot.mode==='fixed'?button('Reallocate quotas','reallocate',slot.id):''}`,'progress','');
+    dialog.querySelector('form').requirementRecord=slot;
   }
   async function utilization(args){
     const rows=[];
@@ -296,17 +309,20 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
     const otherActions=!vendor?`<details class="pm-options"><summary>More</summary><div class="pm-actions">
       ${button('Duplicate','duplicate')+button('Email queue','outbox')+button('Activity history','audit')}
       ${editable?button('Cancel requirement','cancel'):''}</div></details>`:'';
-    root.innerHTML=`<section class="panel pm-panel">
-      <div class="pm-heading pm-slot-heading">
-      ${button('Back to requirements','tab',r.past?'history':'requirements')}
-      ${slotTitle(r)}
-      <div class="pm-actions">${editable?button('Edit','edit')+(r.state==='draft'?button('Review & publish','publish','',false):''):''}
-      ${r.people.length?button('Download roster CSV','roster-export'):''}</div></div>
-      <div class="pm-status"><strong>${html(vendor?vendorStatus(r):internalStatus(r))}</strong>
-        <span>${html(count)}</span>${r.deadline&&(!vendor||r.invitation)?`<small>Reply by ${html(dateTime(r.deadline,r.timezone))}</small>`:''}
-        ${otherActions}</div>
-        ${r.instructions?`<p class="pm-notes">${html(r.instructions)}</p>`:''}
-        ${!r.ends_at&&!vendor?'<small class="hint">End time missing. Duration and overlap checks are limited.</small>':''}
+    root.innerHTML=`<section class="panel pm-panel pm-slot-summary">
+      <div class="pm-slot-heading">
+        ${button('Back to requirements','tab',r.past?'history':'requirements')}
+        ${slotTitle(r)}
+        <div class="pm-status">
+          <strong>${html(vendor?vendorStatus(r):internalStatus(r))}</strong>
+          <span>${html(count)}</span>
+        </div>
+        <div class="pm-actions">${editable?button('Edit','edit')+(r.state==='draft'?button('Review & publish','publish','',false):''):''}
+          ${r.people.length?button('Download roster CSV','roster-export'):''}${otherActions}</div>
+      </div>
+      ${r.deadline&&(!vendor||r.invitation)?`<small class="hint">Reply by ${html(dateTime(r.deadline,r.timezone))}</small>`:''}
+      ${r.instructions?`<p class="pm-notes">${html(r.instructions)}</p>`:''}
+      ${!r.ends_at&&!vendor?'<small class="hint">Add an end time to check duration and overlaps.</small>':''}
       ${!vendor&&r.notes?`<details><summary>Internal notes</summary><p class="pm-notes">${html(r.notes)}</p></details>`:''}</section>
       <section class="panel pm-panel"><div class="pm-heading"><h3>${vendor?'Your proctors':'Proctor assignment'}</h3>
         <div class="pm-actions">${editable&&r.remaining>0?button('Assign directly','direct','',Boolean(eligible.length)):''}
@@ -777,7 +793,8 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
     if(busy) return;
     error();
     try {
-      if(command==='monthly') monthlyReport();
+      if(command==='progress') showProgress(list.find(r=>r.id===value));
+      else if(command==='monthly') monthlyReport();
       else if(command==='summary-csv'||command==='assignments-csv'){
         const report=$('pmReport').report;
         const type=command.split('-')[0];
@@ -861,10 +878,9 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
         confirm('close_response','Close my response',
           `Record no availability for your remaining ${requirement.invitation.remaining} places on ${requirement.reference}?`);
       } else if(command==='reopen') {
-        const slotId=control.closest('tr').querySelector('[data-pm=detail]').dataset.value;
-        const slot=list.find(r=>r.id===slotId);
+        const slot=dialog.querySelector('form').requirementRecord;
         confirm('reopen','Reopen vendor response','Allow this vendor to respond again for '+slot.reference+'?',value);
-        dialog.querySelector('form').slot=slot;
+        dialog.querySelector('form').requirementRecord=slot;
       } else if(command==='cancel') {
         confirm('cancel','Cancel requirement',`Cancel ${requirement.reference} and release its bookings?`);
       } else if(command==='upload') uploadForm();
@@ -949,7 +965,11 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
             action==='direct_assign'?'Direct assignment saved':action==='nominate'?'Nominations submitted':'Decisions saved');
           break;
         }
-        case 'confirm': await change(args.operation,{vendor_id:args.value,...(form.slot?{id:form.slot.id,revision:form.slot.revision}:{})});break;
+        case 'confirm': {
+          const slot=form.requirementRecord||requirement;
+          await change(args.operation,{id:slot.id,revision:slot.revision,vendor_id:args.value});
+          break;
+        }
         case 'preview-upload': await previewUpload(form.elements.file.files[0]);break;
 
         case 'update-email': {

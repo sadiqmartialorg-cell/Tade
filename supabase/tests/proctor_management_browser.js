@@ -9,7 +9,12 @@ const module={key:'proctor_management',name:'Proctor Management'};
 const booked=()=>localStorage.getItem('worklog-pm-booked')==='yes';
 const summary=()=>({id,reference:'TV-001',customer:'GMAT',starts_at:'2031-06-03T03:30:00Z',
   timezone:'Asia/Kolkata',state:role==='entry'||role==='changes'?'open':'draft',filled:booked(),past:false,
-  ...(vendor?{invitation:role==='entry'?{available:true,remaining:2,quota:2,submitted:0}:null}:{required:1,nominations:0,assigned:Number(booked()),remaining:Number(!booked()),mode:'shared',
+  ...(role==='compact'?{state:'open',progress:
+    ['1P1','A&M','ATS','Avner','Awign','Felidea','Sai','TSN'].map((vendor_name,i)=>({
+      vendor_id:vendorId,vendor_name,quota:4,submitted:i===3?4:0,confirmed:0,
+      closed_at:i===6?'2031-06-01':null,shortage:i===6?4:0,withdrawn:0,
+    }))}:{}),
+  ...(vendor?{invitation:role==='entry'?{available:true,remaining:2,quota:2,submitted:0}:null}:{required:1,nominations:0,assigned:Number(booked()),remaining:Number(!booked()),mode:role==='compact'?'fixed':'shared',
     review:0,revision:booked()?3:2,unanswered:0,shortage:0})});
 export function createClient() {
   return {auth:{onAuthStateChange(){},getSession:async()=>({data:{session:{access_token:'synthetic'}}})},
@@ -42,6 +47,13 @@ export function createClient() {
       }
       if(action==='utilization') return {data:[{person_id:proctor.id,name:proctor.name,vendor:proctor.vendor,
         minutes:90,date:args.month+'-05',starts_at:'2031-06-03T03:30:00Z',timezone:'Asia/Kolkata',reference:'TV-001'}]};
+      if(action==='reopen'&&role==='compact'){
+        if(args.id===id&&args.revision===summary().revision&&args.vendor_id===vendorId){
+          sessionStorage.setItem('worklog-test-reopened','yes');
+          return {data:{id}};
+        }
+        return {error:{message:'Wrong slot or vendor'}};
+      }
       if(action==='list') return {data:vendor&&!booked()&&!['changes','entry'].includes(role)?[]:[summary()]};
       if(action==='detail') return {data:{...summary(),instructions:'',notes:vendor?'':'Private test note',vendors:[],
         people:booked()||role==='changes'?[{person_id:proctor.id,name:proctor.name,reference:proctor.reference,vendor:'Sai',vendor_id:vendorId,
@@ -67,6 +79,36 @@ window.addEventListener('DOMContentLoaded',async()=>{
     await delay();
   }
   try {
+    if(role==='compact'){
+      const chart=document.querySelector('[data-pm=progress]');
+      check(chart?.querySelectorAll('.pm-vendor-bar').length===8,'Missing vendor columns');
+      const row=chart.closest('tr');
+      check(row.offsetHeight<=65,'Row too tall '+row.offsetHeight);
+      const fullBar=chart.querySelectorAll('.pm-bar-track span')[3];
+      check(fullBar.offsetHeight===fullBar.parentElement.offsetHeight&&fullBar.offsetHeight>0,'Full bar missing');
+      check(chart.querySelector('.pm-bar-track span').offsetHeight===0,'Empty response has a fill');
+      chart.click();
+      await delay();
+      check(document.querySelectorAll('#pmDialog tbody tr').length===8,'Missing breakdown');
+      check(button('Reopen')&&button('Reallocate quotas'),'Response actions missing');
+      await click('Reallocate quotas');
+      check(document.querySelector('#pmDialog form').dataset.form==='reallocate','Quota editor missing');
+      await click('Close');
+      chart.click();
+      await delay();
+      await click('Reopen');
+      sessionStorage.removeItem('worklog-test-reopened');
+      await click('Reopen vendor response');
+      check(sessionStorage.getItem('worklog-test-reopened')==='yes','Wrong requirement for reopen');
+      await click('TV-001');
+      const header=document.querySelector('.pm-slot-summary');
+      check(header&&header.offsetHeight<(innerWidth<1000?185:122),'Header too tall '+header?.offsetHeight);
+      const more=header.querySelector('summary');
+      more.click();
+      check(header.offsetHeight<(innerWidth<1000?205:135)&&button('Email queue'),'More actions expanded the header '+header.offsetHeight);
+      document.body.setAttribute('data-pm-test','PASS');
+      return;
+    }
     if(role==='changes'){
       await click('TV-001');
       await click('Replace');

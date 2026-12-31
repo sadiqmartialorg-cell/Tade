@@ -53,18 +53,55 @@
   .pm-slot .field:nth-child(3) { grid-column: 1 / -1; }
 }
 
-.pm-meter { display:grid; gap:3px; min-width:150px; font-size:12px; margin-bottom:7px; }
-.pm-meter progress { width:100%; height:9px; accent-color:var(--green); }
-.pm-meter button { justify-self:start; }
-.pm-slot-heading { justify-content:flex-start; }
-.pm-slot-title { flex:1 1 270px; }
-.pm-slot-title span { color:var(--muted); font-weight:600; font-size:15px; }
-.pm-slot-title h2 { font-size:clamp(23px,2vw,30px); overflow-wrap:anywhere; }
-.pm-slot-title h3 { font-size:clamp(18px,1.7vw,24px); margin:2px 0; color:var(--blue); }
-.pm-slot-title small { font-size:14px; }
-.pm-status details { margin-left:auto; }
+/* Keep every requirement on one row, independent of the number of invitations. */
+.pm-table:has([data-pm=detail]) table { min-width:780px; }
+.pm-table:has([data-pm=detail]) :is(td,th) { padding:6px; vertical-align:middle; overflow-wrap:normal; }
+.pm-table:has([data-pm=detail]) td:first-child { min-width:130px; overflow-wrap:anywhere; }
+.pm-table:has([data-pm=detail]) td:nth-child(2) { min-width:94px; }
+.pm-table:has([data-pm=detail]) td:has(.pm-chart) { width:25%; padding-block:4px; }
+.pm-table button.pm-chart {
+  display:flex; align-items:end; gap:3px; width:100%; min-width:210px;
+  padding:3px; background:transparent; color:var(--ink); border-radius:5px;
+}
+.pm-chart:hover, .pm-table button.pm-chart:focus-visible { background:var(--bg); outline:1px solid var(--line); }
+.pm-vendor-bar { flex:1; min-width:0; display:grid; justify-items:center; gap:2px; }
+.pm-bar-track { display:flex; align-items:end; background:#dfe6ee; width:12px; height:23px; border-radius:3px 3px 0 0; overflow:hidden; }
+.pm-bar-track > span { background:var(--green); width:100%; }
+.pm-vendor-bar:hover .pm-bar-track { outline:1px solid var(--blue); }
+.pm-bar-label { width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11px; line-height:14px; font-weight:600; text-align:center; }
+.pm-slot-summary.panel { padding:10px 14px; margin-bottom:10px; }
+.pm-slot-heading,.pm-slot-title { display:flex; align-items:center; flex-wrap:wrap; gap:4px 12px; }
+.pm-slot-heading { justify-content:space-between; }
+.pm-slot-title { flex:1 1 260px; line-height:1.25; gap:3px 9px; }
+.pm-slot-title span { font-size:13px; font-weight:600; color:var(--muted); }
+.pm-slot-title h2,.pm-slot-title h3 { margin:0; overflow-wrap:anywhere; }
+.pm-slot-summary .pm-slot-title h2 { margin:0; font-size:19px; }
+.pm-slot-title h3 { font-size:16px; color:var(--blue); }
+.pm-slot-title small { font-size:12px; }
+.pm-slot-heading .pm-status { font-size:13px; padding:5px 8px; gap:4px 8px; }
+.pm-slot-heading .pm-actions { gap:6px; }
+.pm-slot-heading .action-icon { min-width:32px; min-height:32px; padding:6px; }
+.pm-slot-summary > .hint { display:inline-block; margin:4px 12px 0 0; }
+.pm-slot-summary .pm-notes { margin:6px 0; }
 .pm-panel summary, #pmReport summary { cursor:pointer; font-weight:600; }
-.pm-options .pm-actions { margin-top:8px; }
+.pm-options { font-size:13px; }
+.pm-options[open] summary { float:left; padding:8px 0; margin-right:8px; }
+.pm-options .pm-actions { flex-wrap:nowrap; }
+.pm-slot-summary > details { display:inline-block; font-size:12px; color:var(--muted); }
+.pm-slot-summary > details[open] { display:block; color:var(--ink); }
+
+.pm-options .pm-actions button { font-size:13px; padding:6px 8px; }
+.pm-options [data-pm=cancel] { color:var(--red); }
+#pmDialog:has([data-form="progress"]) { width:min(900px,calc(100vw - 28px)); }
+@media (max-width:650px) {
+  .pm-slot-heading .pm-status { order:1; }
+  .pm-slot-summary.panel { padding:8px 10px; }
+  .pm-options .pm-actions { flex-wrap:wrap; }
+  .pm-options[open] summary { padding-block:5px; }
+  .pm-slot-heading .pm-actions { gap:4px; }
+  .pm-slot-title h3 { font-size:14px; }
+  .pm-slot-heading .pm-options[open] { flex-basis:100%; }
+}
 .pm-table [data-pm=detail] { font-size:14px; font-weight:600; white-space:nowrap; }
 .pm-table td:has(.pm-entry) { padding:12px; background:#f7faff; }
 .pm-entry-line,.pm-empty-response { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
