@@ -294,13 +294,21 @@ end $$;
 
 reset role;
 do $$
-declare msg jsonb;
+declare msg jsonb; slots uuid[];
 begin
   perform pg_temp.pm_assert(not has_function_privilege('authenticated','public.pm_claim_email(timestamptz)','execute'),'mail is scheduler only');
   perform pg_temp.pm_assert(public.pm_claim_email(now()+interval '1 day') is null,'activation cutoff');
-  msg:=public.pm_claim_email(now()-interval '1 minute');
+  perform pg_temp.pm_assert(not has_function_privilege('authenticated','public.pm_claim_publication_email(timestamptz,uuid[])','execute'),'the client cannot claim vendor messages');
+  perform pg_temp.pm_assert(public.pm_claim_publication_email(now()-interval '1 minute',null) is null
+    and public.pm_claim_publication_email(now()-interval '1 minute',array[gen_random_uuid()]) is null,'publication cannot drain unrelated slots');
+  select array_agg(distinct o.requirement_id) into slots from proctor_management.outbox o
+    join proctor_management.requirements r on r.id=o.requirement_id and r.state='open'
+    where o.event_key='publish' and o.state='queued' and o.recipient='pm-nobody@example.test';
+  perform pg_temp.pm_assert(public.pm_claim_publication_email(now()+interval '1 day',slots) is null,'activation cutoff even on immediate delivery');
+  msg:=public.pm_claim_publication_email(now()-interval '1 minute',slots);
   perform pg_temp.pm_assert(msg->>'recipient'='pm-nobody@example.test','only opted-in contacts are queued');
   perform pg_temp.pm_assert(public.pm_claim_email(now()-interval '1 minute')->>'id' is distinct from msg->>'id','claimed mail cannot be taken twice');
   perform public.pm_finish_email((msg->>'id')::bigint,'sent','synthetic');
+  perform pg_temp.pm_assert(public.pm_publication_totals(slots)->>'accepted'='1','publication response counts accepted messages');
 end $$;
 rollback;

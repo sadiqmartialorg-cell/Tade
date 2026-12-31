@@ -85,10 +85,28 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
 
   const allowed=()=>getModules().some(module=>module.key==='proctor_management');
   const active=()=>$('proctorManagement').classList.contains('active');
+  async function publishRequirements(action,args){
+    const {data,error}=await supabase.functions.invoke('worklog-operations',{body:{action,args}});
+    if(error){
+      const response=await error.context?.json?.().catch(()=>null);
+      throw Error(response?.error||'Unable to confirm publication. Refresh the list and check the email queue before retrying.');
+    }
+    if(!data?.saved) throw Error(data?.error||'Refresh to check the publication status.');
+    return data;
+  }
+  function publicationNotice(message,mail){
+    if(!mail) return message+'. Check the email queue for delivery status.';
+    const counts=[];
+    if(mail.accepted) counts.push(mail.accepted+' accepted by Mailgun');
+    if(mail.pending) counts.push(mail.pending+' queued');
+    if(mail.check) counts.push(mail.check+' need review');
+    if(mail.missing) counts.push(mail.missing+' missing vendor contact'+(mail.missing===1?'':'s'));
+    return counts.length?message+' · '+counts.join(' · '):message;
+  }
   async function call(action,args={}) {
     const {data,error}=await supabase.rpc('proctor_management_api',{p_action:action,p_args:args});
     if (error) throw error;
-    if(['publish','publish_shared','reallocate','cancel','decision','retry_email'].includes(action)||
+    if(['reallocate','cancel','decision','retry_email'].includes(action)||
       (action==='save_requirement'&&requirement?.state==='open')){
       // Saving a requirement commits the notification queue transaction first.
       // A failed wake-up must not turn a committed save into a failed action.
@@ -806,7 +824,10 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
     else error(message);
   }
   async function change(action,args={},message='Saved') {
-    const result=await call(action,{id:requirement?.id,revision:requirement?.revision,...args});
+    const payload={id:requirement?.id,revision:requirement?.revision,...args};
+    const published=action==='publish'?await publishRequirements(action,payload):null;
+    const result=published?published.saved:await call(action,payload);
+    if(published) message=publicationNotice(message,published.mail);
     if(dialog.open) dialog.close();
     error();
     selection.clear();
@@ -980,9 +1001,9 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
           const rows=[...draftSelection.values()].map(({id,revision})=>({id,revision}));
           const vendors=fields.getAll('vendor').map(id=>({id}));
           if(!vendors.length) throw Error('Choose at least one vendor.');
-          await call('publish_shared',{rows,vendors});
+          const {mail}=await publishRequirements('publish_shared',{rows,vendors});
           dialog.close();
-          toast(rows.length+' shared requirements published');
+          toast(publicationNotice(rows.length+' shared requirements published',mail));
           draftSelection.clear();
           await loadList();
           break;

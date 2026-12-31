@@ -340,21 +340,42 @@ async function publicRoster(week:string) {
   return {week,currentWeek:current,updatedAt:publications[0]?.published_at||null,now,shifts:staff,
     teams:people.filter(person=>person.active&&person.tier===2).map(person=>person.display_name)}
 }
-// A single publication can notify several vendor teams. The scheduled tick also drains
-// messages left by a disconnected publisher or a larger batch.
-async function dispatchVendorMail(){
-  let total=0
-  for(let batch=0;batch<3;batch++){
-    const accepted=await deliverVendorMail({
-      claim:async since=>await result(admin.rpc('pm_claim_email',{enabled_since:since})),
-      finish:async (id,state,providerId)=>{
-        await result(admin.rpc('pm_finish_email',{message_id:id,outcome:state,provider_id:providerId}))
-      },
-    },name=>Deno.env.get(name))
-    total+=accepted
-    if(accepted<10)break
+// The scheduler handles all mail. Publish can only send invitations for the
+// requirements just committed by the caller. Both paths use the same locked claims.
+async function dispatchVendorMail(publicationIds?:string[]){
+  const sendBatch=()=>deliverVendorMail({
+    claim:async since=>await result(publicationIds
+      ?admin.rpc('pm_claim_publication_email',{enabled_since:since,publication_ids:publicationIds})
+      :admin.rpc('pm_claim_email',{enabled_since:since})),
+    finish:async (id,state,providerId)=>{
+      await result(admin.rpc('pm_finish_email',{message_id:id,outcome:state,provider_id:providerId}))
+    },
+  },name=>Deno.env.get(name))
+  // Publish fans out to several opted-in contacts. Bound concurrent provider calls.
+  const lanes=publicationIds?3:1
+  let accepted=0
+  const until=Date.now()+18000
+  do {
+    const counts=await Promise.all(Array.from({length:lanes},sendBatch))
+    accepted+=counts.reduce((sum,n)=>sum+n,0)
+    if(counts.every(n=>n<10)) break
+  }while(Date.now()<until)
+  return accepted
+}
+
+type PublishedSlot={id:string}
+async function sendPublicationEmails(saved:PublishedSlot|PublishedSlot[]){
+  const ids=(Array.isArray(saved)?saved:[saved]).map(slot=>slot.id)
+  try{
+    if(!ids.length||!ids.every(uuid)) throw Error('Missing published reference')
+    await dispatchVendorMail(ids)
+    const mail=await result(admin.rpc('pm_publication_totals',{publication_ids:ids}))
+    return reply({saved,mail})
+  }catch{
+    // The publication has already committed. The fallback scheduler will pick up unclaimed mail.
+    console.error('Proctor publication email status unavailable')
+    return reply({saved,mail:null})
   }
-  return total
 }
 
 async function tick() {
@@ -437,6 +458,12 @@ Deno.serve(async request=>{
     if(authError||!user)throw Error('Invalid session')
     const ctx=await context(user.id),id=user.id
     if(ctx.actor.job_role==='Vendor')return reply({error:'This action requires a Talview account'},403)
+    if(action==='publish'||action==='publish_shared'){
+      // Publish with the authenticated user's grants and revision checks. Only
+      // committed requirement IDs can enter the server-side dispatch step.
+      const saved=await result(client.rpc('proctor_management_api',{p_action:action,p_args:args}))
+      return await sendPublicationEmails(saved)
+    }
     if(action==='dispatch_vendor_mail'){
       // The caller can only wake the queue. WorkLog selects the opted-in
       // recipients, subject, body and activation cutoff on the server.

@@ -18,12 +18,20 @@ const summary=()=>({id,reference:'TV-001',customer:'GMAT',starts_at:'2031-06-03T
     review:0,revision:booked()?3:2,unanswered:0,shortage:0})});
 export function createClient() {
   return {auth:{onAuthStateChange(){},getSession:async()=>({data:{session:{access_token:'synthetic'}}})},
-    functions:{invoke:async(name,{body})=>({data:body.action==='bootstrap'?{
+    functions:{invoke:async(name,{body})=>{
+      if(role==='notify'&&body.action==='publish'){
+        if(name!=='worklog-operations'||body.args.id!==id||body.args.vendors.length!==1||body.args.vendors[0].id!==vendorId)
+          return {error:{message:'Wrong publication scope'}};
+        sessionStorage.setItem('worklog-test-published',String(Number(sessionStorage.getItem('worklog-test-published'))+1));
+        return {data:{saved:{id,revision:3},mail:{accepted:2,pending:0,missing:1,check:0}}};
+      }
+      return {data:body.action==='bootstrap'?{
       user:{id,name:vendor?'Synthetic vendor':'Synthetic manager',jobRole:vendor?'Vendor':'Manager',
         roles:vendor?['Vendor']:['Manager','User Admin']},modules:role==='ungranted'?[]:[module],config:{},
       sessions:[],serverNow:'2026-12-31T00:00:00Z',
     }:body.action==='list_roles'?[{name:'Vendor',rank:10000,is_access_role:false},{name:'Manager',rank:1,is_access_role:false}]
-     :body.action==='list_users'?[]:body.action==='list_modules'?[module]:{items:[],notifications:[]}})},
+     :body.action==='list_users'?[]:body.action==='list_modules'?[module]:{items:[],notifications:[]}}
+    }},
     rpc:async(name,{p_action:action,p_args:args})=>{
       if(action==='context') return {data:{vendor,manage:!vendor,customers:['GMAT','Reporting only'],ms_customers:['GMAT','Learnosity'],accounts:[],vendors:vendor?[]:[
         {id:vendorId,name:'Sai',code:'SAI',contacts:[],active:true,internal:false}]}};
@@ -80,6 +88,17 @@ window.addEventListener('DOMContentLoaded',async()=>{
     await delay();
   }
   try {
+    if(role==='notify'){
+      sessionStorage.removeItem('worklog-test-published');
+      await click('TV-001');
+      await click('Review & publish');
+      check(!sessionStorage.getItem('worklog-test-published'),'Review alone sent an invitation');
+      await click('Publish requirement');
+      check(sessionStorage.getItem('worklog-test-published')==='1','Expected one on-publish request');
+      check(document.body.textContent.includes('2 accepted by Mailgun')&&document.body.textContent.includes('1 missing vendor contact'),'Missing mail feedback');
+      document.body.setAttribute('data-pm-test','PASS');
+      return;
+    }
     if(role==='roster'){
       await click('TV-001');
       const head=document.querySelector('#pmRoster th input[type=checkbox]');
