@@ -3,7 +3,7 @@ const id='e84c4224-93c4-4fa4-a7f8-c10fcc29008d';
 const proctor={id:'e84c4224-93c4-4fa4-a7f8-c10fcc29008c',name:'Synthetic Sai Proctor',reference:'E84C4224',vendor:'Sai',email:'synthetic@example.test'};
 const vendorId='e84c4224-93c4-4fa4-a7f8-c10fcc29008b';
 const role=new URL(location.href).searchParams.get('fixture');
-const vendor=role==='entry'||role==='changes'||role==='vendor'||role==='email';
+const vendor=role==='entry'||role==='changes'||role==='vendor'||role==='email'||role==='directory-vendor';
 let correction='temporary@dummy.invalid';
 const module={key:'proctor_management',name:'Proctor Management'};
 const booked=()=>localStorage.getItem('worklog-pm-booked')==='yes';
@@ -35,6 +35,11 @@ export function createClient() {
     rpc:async(name,{p_action:action,p_args:args})=>{
       if(action==='context') return {data:{vendor,manage:!vendor,customers:['GMAT','Reporting only'],ms_customers:['GMAT','Learnosity'],accounts:[],vendors:vendor?[]:[
         {id:vendorId,name:'Sai',code:'SAI',contacts:[],active:true,internal:false}]}};
+      if(action==='directory'&&role?.startsWith('directory-')){
+        const rows=Array.from({length:51},(_,i)=>({...proctor,id:'person-'+i,reference:'P'+i,name:'Candidate '+i,
+          email:vendor?undefined:'candidate'+i+'@example.test',certifications:['gmat'],active:true,placeholder:false}));
+        return {data:(args.search?rows.filter(p=>p.name===args.search):rows).slice(args.offset||0,(args.offset||0)+50)};
+      }
       if(action==='directory') return {data:[{...proctor,email:undefined,certifications:['gmat'],active:true,placeholder:correction.endsWith('@dummy.invalid')}]};
       if(action==='proctor_email'&&args.id===proctor.id) return {data:{id:proctor.id,name:proctor.name,email:correction,placeholder:correction.endsWith('@dummy.invalid')}};
       if(action==='update_proctor_email'&&args.id===proctor.id&&args.previous_email===correction&&args.email==='updated@synthetic.org'){
@@ -88,6 +93,52 @@ window.addEventListener('DOMContentLoaded',async()=>{
     await delay();
   }
   try {
+    if(role?.startsWith('directory-')){
+      let captured;
+      const objectUrl=URL.createObjectURL;
+      URL.createObjectURL=blob=>{captured=blob;return objectUrl(blob)};
+      HTMLAnchorElement.prototype.click=function(){};
+      const command=async name=>{
+        document.querySelector('[data-pm="'+name+'"]').click();
+        await delay();
+      };
+      const apply=async()=>{
+        document.querySelector('[data-form=list]').requestSubmit();
+        await delay();
+      };
+      if(!vendor){
+        const status=document.querySelector('.pm-requirement-status');
+        check(status?.textContent==='Draft'&&getComputedStyle(status).borderTopWidth==='1px','Missing noticeable status');
+        const form=document.querySelector('[data-form=list]');
+        form.elements.search.value='GMAT';
+        form.elements.from.value='2031-06-01';
+        await apply();
+        await command('clear-filters');
+        check(!document.querySelector('[data-form=list]').elements.search.value&&
+          !document.querySelector('[data-form=list]').elements.from.value,'Requirement filters not cleared');
+        await command('detail');
+        check(document.querySelector('.pm-slot-summary .pm-requirement-status'),'Detail missing status pill');
+      }
+      document.querySelector('#pmTabs [data-value=directory]').click();
+      await delay();
+      await command('page');
+      check(document.querySelector('.pm-pager').textContent.includes('51–51'),'Directory pagination missing');
+      await command('clear-filters');
+      check(document.querySelector('.pm-pager').textContent.includes('1–50'),'Clear did not reset pagination');
+      document.querySelector('[data-form=list]').elements.search.value='Candidate 50';
+      await apply();
+      await command('directory-export');
+      const filtered=await captured.text();
+      check(filtered.split('\r\n').length===2&&filtered.includes('Candidate 50'),'Filtered directory export incorrect');
+      await command('clear-filters');
+      await command('directory-export');
+      const all=await captured.text();
+      check(all.split('\r\n').length===52&&all.includes('Candidate 50'),'Export dropped later pages');
+      check(all.includes('GMAT / GMAC')&&all.includes('Email on file'),'Directory metadata missing');
+      check(vendor?!all.includes('@example.test'):all.includes('candidate50@example.test'),'Directory email visibility incorrect');
+      document.body.setAttribute('data-pm-test','PASS');
+      return;
+    }
     if(role==='notify'){
       sessionStorage.removeItem('worklog-test-published');
       await click('TV-001 GMAT');

@@ -20,6 +20,19 @@
 .pm-assigned { color: #176746; background: #e2f4e9; }
 .pm-review_required { color: #902f20; background: #fce8e3; }
 .pm-standby { color: #6e480d; background: #fcf0d7; }
+.pm-requirement-status {
+  display:inline-flex; align-items:center; gap:6px; padding:4px 9px;
+  border:1px solid; border-radius:20px; font-size:12px; font-weight:700; line-height:1.4;
+  white-space:nowrap;
+}
+.pm-requirement-status::before {
+  content:""; width:6px; height:6px; flex:none; border-radius:50%; background:currentColor;
+}
+.pm-status-info { color:#1555a5; background:#e5efff; border-color:#a9c8f3; }
+.pm-status-success { color:#14643e; background:#def4e7; border-color:#94d5af; }
+.pm-status-warning { color:#795000; background:#fff0c5; border-color:#e5bd5d; }
+.pm-status-danger { color:#a12c24; background:#fde5e2; border-color:#e9a39d; }
+.pm-status-neutral { color:#485567; background:#edf0f5; border-color:#c2cbd7; }
 #pmDialog { width: min(740px, calc(100vw - 30px)); max-height: 90vh; padding: 20px; border: 1px solid var(--line); border-radius: 14px; color: var(--ink); }
 #pmDialog::backdrop { background: #1b2c4560; }
 #pmDialog .pm-dialog-error { padding: 8px; background: #fff1ef; border-radius: 8px; }

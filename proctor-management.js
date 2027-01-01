@@ -168,6 +168,15 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
     if(r.past && !r.nominations && !r.assigned) return r.shortage ? 'No availability' : 'No update';
     return r.past ? 'Shortfall' : 'Open';
   }
+  function requirementStatus(r) {
+    const label=context.vendor?vendorStatus(r):internalStatus(r);
+    const tone={
+      Draft:'neutral',Cancelled:'danger','Review eligibility':'warning',Covered:'success',
+      'Requirement filled':'success','No availability':'danger','No update':'warning',Shortfall:'danger',
+      'Response closed':'neutral','At limit':'success',Submitted:'success',Closed:'neutral',
+    }[label]||'info';
+    return `<span class="pm-requirement-status pm-status-${tone}">${html(label)}</span>`;
+  }
   const vendorCounts = invitation => invitation ?
     `Requested ${invitation.quota} · Submitted ${invitation.submitted} · Remaining ${invitation.remaining}` : 'Direct booking';
   async function changeTab(next) {
@@ -205,13 +214,14 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
     const title=directory?'Proctor directory':tab==='history'?'Requirement history':context.vendor?'My requirements':'Requirements';
     root.innerHTML=`<section class="panel pm-panel"><div class="pm-heading"><h2>${title}</h2><div class="pm-actions">
       ${directory&&context.manage?button('Add proctor','edit-person','',false)+button('Import directory CSV','import-directory')+button('Download template','directory-template'):''}
+      ${directory?button('Download CSV','directory-export'):''}
       ${tab==='requirements'&&!context.vendor?button('New requirement','new','',false)+button('Import CSV','import-slots'):''}
       ${tab==='history'?button('Monthly utilization','monthly','',false)+button('Download CSV','export'):''}</div></div>
       <form data-form="list" class="pm-filters">${search('search',filters.search)}
       ${!directory?field('From',`<input name="from" type="date" value="${html(filters.from)}">`)+field('To',`<input name="to" type="date" value="${html(filters.to)}">`):''}
       ${directory?field('Email status',`<select name="email_status">${option('','All emails')}${option('placeholder','Needs email',filters.email_status==='placeholder')}${option('updated','Email on file',filters.email_status==='updated')}</select>`):''}
       ${!context.vendor?field('Vendor',`<select name="vendor_id">${vendorOptions(filters.vendor_id)}</select>`):''}
-      <button type="submit" class="secondary">Apply filters</button></form><div id="pmListResults">${listResults()}</div></section>`;
+      <button type="submit" class="secondary">Apply filters</button>${button('Clear filters','clear-filters')}</form><div id="pmListResults">${listResults()}</div></section>`;
   }
   function progress(r){
     if(!r.progress?.length) return '—';
@@ -298,7 +308,7 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
     } else {
       data=list.length?table(['Requirement','Start','Status',...(context.vendor?['Your response']:['Target','Nominated','Assigned','Remaining','Vendor progress'])],
         list.map(r=>[requirementCell(r),
-          html(dateTime(r.starts_at,r.timezone)),html(context.vendor?vendorStatus(r):internalStatus(r)),
+          html(dateTime(r.starts_at,r.timezone)),requirementStatus(r),
           ...(context.vendor?[html(vendorCounts(r.invitation))]:[r.required,r.nominations,r.assigned,r.remaining,progress(r)])])):empty('No requirements match these filters.');
     }
     const drafts=tab==='requirements'&&!context.vendor?list.filter(r=>r.state==='draft'&&r.mode==='shared'):[];
@@ -346,7 +356,7 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
         ${button('Back to requirements','tab',r.past?'history':'requirements')}
         ${slotTitle(r)}
         <div class="pm-status">
-          <strong>${html(vendor?vendorStatus(r):internalStatus(r))}</strong>
+          ${requirementStatus(r)}
           <span>${html(count)}</span>
         </div>
         <div class="pm-actions">${editable?button('Edit','edit')+(r.state==='draft'?button('Review & publish','publish','',false):''):''}
@@ -822,6 +832,21 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
         ...(context.vendor?[vendorStatus(r),r.invitation?.quota,r.invitation?.submitted,r.invitation?.remaining]:
           [internalStatus(r),r.required,r.nominations,r.assigned,r.remaining,r.shortage,r.review])])]);
   }
+  async function exportDirectory() {
+    const criteria={...filters},vendor=context.vendor;
+    const rows=[];
+    let page;
+    do {
+      page=await call('directory',{...criteria,offset:rows.length});
+      rows.push(...page);
+    } while(page.length===50);
+    download('worklog-proctor-directory.csv',[
+      ['Proctor ID','Name',...(vendor?[]:['Email']),'Vendor','Certifications','Status','Email status'],
+      ...rows.map(p=>[p.reference,p.name,...(vendor?[]:[p.email]),p.vendor,
+        p.certifications.map(c=>c==='gmat'?'GMAT / GMAC':c).join(' | '),
+        p.active?'Active':'Inactive',p.placeholder?'Needs email':'Email on file']),
+    ]);
+  }
 
   function showError(e) {
     const message=errorMessage(e);
@@ -876,6 +901,17 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
         if(requirement?.state==='draft'&&!requirement.past) publishForm();
       }
       else if(command==='detail') await openDetail(value);
+      else if(command==='clear-filters'){
+        filters={};
+        offset=0;
+        draftSelection.clear();
+        await loadList();
+      }
+      else if(command==='directory-export'){
+        control.disabled=true;
+        try {await exportDirectory();}
+        finally {control.disabled=false;}
+      }
       else if(command==='page') {offset=Math.max(0,offset+Number(value)*50);await loadList();}
       else if(command==='draft-page'||command==='draft-clear'){
         if(command==='draft-clear') draftSelection.clear();
