@@ -95,7 +95,7 @@ window.addEventListener('DOMContentLoaded',async()=>{
       check(!sessionStorage.getItem('worklog-test-published'),'Review alone sent an invitation');
       await click('Publish requirement');
       check(sessionStorage.getItem('worklog-test-published')==='1','Expected one on-publish request');
-      check(document.body.textContent.includes('2 accepted by Mailgun')&&document.body.textContent.includes('1 missing vendor contact'),'Missing mail feedback');
+      check(document.body.textContent.includes('2 accepted for sending')&&document.body.textContent.includes('1 missing vendor contact'),'Missing mail feedback');
       document.body.setAttribute('data-pm-test','PASS');
       return;
     }
