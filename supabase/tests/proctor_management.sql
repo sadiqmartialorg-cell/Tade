@@ -244,6 +244,9 @@ begin
   perform pg_temp.pm_as(3);
   perform pg_temp.pm_reject('nominate',fixed||jsonb_build_object('ids',avner_ids),'Remove 1 proctors');
   perform pg_temp.pm_as(1);
+  fixed:=pg_temp.pm_call('reallocate',fixed||jsonb_build_object('vendors',jsonb_set(jsonb_set(members,'{0,quota}','3'),'{1,quota}','4')));
+  perform pg_temp.pm_call('cancel',fixed);
+  perform pg_temp.pm_assert(jsonb_array_length(pg_temp.pm_call('outbox',fixed))=2,'reallocation and cancellation keep only the two publication emails');
   detail:=pg_temp.pm_call('detail',direct);
   original:=pg_temp.pm_call('directory','{"search":"pm-sai-1@example.test"}')->0;
   perform pg_temp.pm_call('save_person',original||'{"active":false}');
@@ -309,7 +312,7 @@ begin
   perform pg_temp.pm_assert(public.pm_claim_publication_email(now()+interval '1 day',slots) is null,'activation cutoff even on immediate delivery');
   msg:=public.pm_claim_publication_email(now()-interval '1 minute',slots);
   perform pg_temp.pm_assert(msg->'recipients'='["pm-nobody@example.test","team@example.test"]'::jsonb,'one vendor envelope');
-  perform pg_temp.pm_assert(not exists(select from proctor_management.outbox where event_key like 'decision-%'),'staff decisions send no mail');
+  perform pg_temp.pm_assert(not exists(select from proctor_management.outbox where event_key<>'publish' and created_at>=now()),'only publication sends vendor mail');
   perform pg_temp.pm_assert(msg->>'body' ~ ' on [0-9]{2} [A-Za-z]{3} [0-9]{4} \| [0-9]{2}:[0-9]{2} [AP]M\.' and
     msg->>'body' like '%Proctor Requirement – %' and msg->>'body' like '%{{WORKLOG_URL}}/?pm=%','publication template');
   perform pg_temp.pm_assert(msg->>'recipient'='pm-nobody@example.test,team@example.test','only opted-in contacts are queued');
