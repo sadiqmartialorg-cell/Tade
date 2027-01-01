@@ -29,6 +29,10 @@ Use Mailgun's US sending domain with its existing Cloudflare SPF and DKIM record
 
 Delivery stays off until an administrator sets `WORKLOG_MAILGUN_START` to an approved UTC activation time in ISO 8601 format. Use a new cutoff for each activation to exclude the backlog. Delete that secret to pause. On Publish the server commits the signed-in user’s allocation, then sends only the selected vendors’ invitations through Mailgun. Staff see acceptance, outstanding messages and missing contacts separately. Shared publication follows the same flow. Saving a draft and reviewing the vendor checklist send no invitations. The authenticated reminder job also runs as a fallback. A run can process up to three batches of ten eligible messages. Only active external vendor contacts with notifications enabled are eligible. The email queue shows provider acceptance. Check Mailgun Logs for delivery or an uncertain result before considering a resend. The scheduled job does not retry ambiguous submissions.
 
+Each requirement event creates one message per external vendor. The To field lists that vendor's opted-in contacts together, so teammates can see one another’s addresses. Managed Services receives one CC per vendor message. Queuing snapshots the team, then the sender rechecks notification preferences before claiming the message. A contact added later receives future events only.
+
+Publishing sends the vendor’s quota, certification, start time and a direct portal link. Schedule, customer, target or deadline edits on an open requirement, quota reallocations, cancellations and staff decisions on nominations are separate updates. Direct assignment skips decision email. The scheduler claims only queued messages. Failed messages need an explicit retry. A legacy queue entry marked grouped is represented by the combined message for that vendor and event.
+
 ## Controlled rollout
 
 - Apply the migration to staging, deploy the two updated Edge functions and publish the matching frontend. Verify both a staff account and two separately linked vendor accounts with synthetic records.

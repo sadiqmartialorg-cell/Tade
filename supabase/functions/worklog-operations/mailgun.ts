@@ -1,10 +1,21 @@
-type Message = {id:number,recipient:string,subject:string,body:string}
+type Message = {id:number,recipient:string,recipients?:string[],subject:string,body:string}
 const requirementCc='managedservices@talview.com'
 type Outcome = 'sent'|'failed'|'uncertain'
 type Queue = {
   claim:(since:string)=>Promise<Message|null>
   finish:(id:number,state:Outcome,providerId:string|null)=>Promise<void>
 }
+const worklogUrl='https://talview-worklog.vercel.app'
+const escapeHtml=(text:string)=>text.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
+
+function renderMessage(body:string){
+  const text=body.replaceAll('{{WORKLOG_URL}}',worklogUrl)
+  const html=escapeHtml(body).replace(/\{\{WORKLOG_URL\}\}\/\?pm=([a-f0-9-]+)/gi,
+    (_,id)=>`<a href="${worklogUrl}/?pm=${id}">Talview Work Log</a>`)
+    .replaceAll('{{WORKLOG_URL}}',worklogUrl).replaceAll('\n','<br>')
+  return {text,html}
+}
+
 export async function deliverVendorMail(queue:Queue,read:(key:string)=>string|undefined,send=fetch) {
   const since=read('WORKLOG_MAILGUN_START')
   if(!since || !Number.isFinite(Date.parse(since)) || Date.parse(since)>Date.now()) return 0
@@ -17,16 +28,25 @@ export async function deliverVendorMail(queue:Queue,read:(key:string)=>string|un
   for(let i=0;i<10&&Date.now()<until;i++){
     const message=await queue.claim(new Date(since).toISOString())
     if(!message) break
-    if(!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(message.recipient)){
+    // Legacy single-contact records must never be parsed as an address list.
+    const recipients=message.recipients??[message.recipient]
+    if(!recipients.length||recipients.some(email=>!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(email))){
       await queue.finish(message.id,'failed',null)
       continue
     }
     const form=new FormData()
     form.set('from','Talview WorkLog <worklog@'+domain+'>')
-    form.set('to',message.recipient)
-    if(message.recipient.toLowerCase()!==requirementCc) form.set('cc',requirementCc)
+    const team=[...new Set(recipients.map(email=>email.toLowerCase()))].filter(email=>email!==requirementCc)
+    if(!team.length){
+      await queue.finish(message.id,'failed',null)
+      continue
+    }
+    for(const email of team) form.append('to',email)
+    form.set('cc',requirementCc)
     form.set('subject',message.subject.replace(/[\r\n]+/g,' '))
-    form.set('text',message.body.replaceAll('{{WORKLOG_URL}}','https://talview-worklog.vercel.app'))
+    const content=renderMessage(message.body)
+    form.set('text',content.text)
+    form.set('html',content.html)
     form.set('o:tracking','no')
     form.set('v:worklog_id',String(message.id))
     let state:Outcome='uncertain', providerId:string|null=null
@@ -43,7 +63,7 @@ export async function deliverVendorMail(queue:Queue,read:(key:string)=>string|un
       // A timeout can occur after acceptance. Reconcile against Mailgun logs before retrying.
     }
     await queue.finish(message.id,state,providerId)
-    if(state!=='sent') break
+    if(state==='uncertain') break
   }
   return accepted
 }

@@ -28,7 +28,9 @@ insert into proctor_management.memberships(user_id,vendor_id)
 select pg_temp.pm_user(case code when 'SAI' then 2 else 3 end),id from proctor_management.vendors where code in ('SAI','AVNER');
 update proctor_management.vendors set contacts='[
   {"name":"Test 1","email":"pm-nobody@example.test","role":"primary","notify":true},
-  {"name":"Test 2","email":"PM-NOBODY@example.test","role":"backup","notify":true}
+  {"name":"Test 2","email":"PM-NOBODY@example.test","role":"backup","notify":true},
+  {"name":"Team","email":"team@example.test","role":"backup","notify":true},
+  {"name":"Opt out","email":"excluded@example.test","role":"backup","notify":false}
 ]' where code='SAI';
 insert into proctor_management.people(vendor_id,name,email,certifications)
 select v.id,p.name,p.email,array['gmat','learnosity'] from proctor_management.vendors v
@@ -186,7 +188,7 @@ begin
   shared:=pg_temp.pm_call('publish',shared||jsonb_build_object('vendors',members));
   perform pg_temp.pm_reject('publish',shared||jsonb_build_object('vendors',members),'cannot be published');
   perform pg_temp.pm_assert((select count(*) from jsonb_array_elements(pg_temp.pm_call('outbox',shared)) row_data
-    where row_data->>'recipient'='pm-nobody@example.test')=1,'deduplicated publication recipient');
+    where row_data->>'recipient'='pm-nobody@example.test,team@example.test')=1,'deduplicated publication recipient');
   perform pg_temp.pm_as(2);
   sale:=pg_temp.pm_call('candidates',shared||'{"search":"Synthetic Sai"}');
   select jsonb_agg(x->'id') into ids from (select value x from jsonb_array_elements(sale) limit 5) p;
@@ -303,10 +305,12 @@ begin
     and public.pm_claim_publication_email(now()-interval '1 minute',array[gen_random_uuid()]) is null,'publication cannot drain unrelated slots');
   select array_agg(distinct o.requirement_id) into slots from proctor_management.outbox o
     join proctor_management.requirements r on r.id=o.requirement_id and r.state='open'
-    where o.event_key='publish' and o.state='queued' and o.recipient='pm-nobody@example.test';
+    where o.event_key='publish' and o.state='queued' and o.recipient='pm-nobody@example.test,team@example.test';
   perform pg_temp.pm_assert(public.pm_claim_publication_email(now()+interval '1 day',slots) is null,'activation cutoff even on immediate delivery');
   msg:=public.pm_claim_publication_email(now()-interval '1 minute',slots);
-  perform pg_temp.pm_assert(msg->>'recipient'='pm-nobody@example.test','only opted-in contacts are queued');
+  perform pg_temp.pm_assert(msg->'recipients'='["pm-nobody@example.test","team@example.test"]'::jsonb,'one vendor envelope');
+  perform pg_temp.pm_assert(msg->>'body' like '%Proctor Requirement - %' and msg->>'body' like '%{{WORKLOG_URL}}/?pm=%','publication template');
+  perform pg_temp.pm_assert(msg->>'recipient'='pm-nobody@example.test,team@example.test','only opted-in contacts are queued');
   perform pg_temp.pm_assert(public.pm_claim_email(now()-interval '1 minute')->>'id' is distinct from msg->>'id','claimed mail cannot be taken twice');
   perform public.pm_finish_email((msg->>'id')::bigint,'sent','synthetic');
   perform pg_temp.pm_assert(public.pm_publication_totals(slots)->>'accepted'='1','publication response counts accepted messages');
