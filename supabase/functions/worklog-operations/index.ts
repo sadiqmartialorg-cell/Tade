@@ -352,7 +352,7 @@ async function dispatchVendorMail(publicationIds?:string[]){
       await result(admin.rpc('pm_finish_email',{message_id:id,outcome:state,provider_id:providerId}))
     },
   },name=>Deno.env.get(name))
-  // Publish fans out to several opted-in contacts. Bound concurrent provider calls.
+  // Each sender lane claims complete vendor envelopes, including grouped publications.
   const lanes=publicationIds?3:1
   let accepted=0
   const until=Date.now()+18000
@@ -482,7 +482,7 @@ Deno.serve(async request=>{
     if(authError||!user)throw Error('Invalid session')
     const ctx=await context(user.id),id=user.id
     if(ctx.actor.job_role==='Vendor')return reply({error:'This action requires a Talview account'},403)
-    if(action==='publish'||action==='publish_shared'){
+    if(action==='publish'||action==='publish_shared'||action==='publish_batch'){
       // Publish with the authenticated user's grants and revision checks. Only
       // committed requirement IDs can enter the server-side dispatch step.
       const saved=await result(client.rpc('proctor_management_api',{p_action:action,p_args:args}))

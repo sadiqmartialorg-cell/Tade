@@ -39,7 +39,7 @@ Supabase Cron invokes the summary at 05:30 UTC (11:00 IST) daily. It covers the 
 
 The migration starts with today’s activity in tomorrow’s report. The unique report date prevents concurrent scheduler and fallback runs from sending an accepted summary again. Snapshots are retained for consistent retries. Definitively rejected requests can retry after 15 minutes, up to three attempts. Ambiguous delivery is held for review. The existing GitHub reminder job is a fallback after 11:00 IST.
 
-The Cron token is generated in Supabase Vault and authorizes only the summary action. Browser roles cannot read the summary table, request queues or token verifier. Vendor contact preferences apply to the instant invitations.
+The Cron token is generated in Supabase Vault and authorizes only the summary action. Browser roles cannot read the summary table or call the token verifier. The pg_net request queues are outside the exposed Data API schemas. Vendor contact preferences apply to the instant invitations.
 
 ## Controlled rollout
 
@@ -47,3 +47,9 @@ The Cron token is generated in Supabase Vault and authorizes only the summary ac
 - Directory CSV import is available. The Sheets import for legacy requirements, invitations, assignments and history still needs source exports, a field mapping and a reconciliation run. Continue using Sheets for live scheduling until the pilot and reconciliation are complete.
 - Grant access to the pilot accounts individually. To roll back access, deactivate the module registry entry or revoke its grants and return the pilot group to Sheets. Keep the Proctor Management records for reconciliation.
 - Vendor reminder and escalation jobs, recurring templates, response analytics, and WhatsApp reminders are future work.
+
+## Batch publication
+
+Review & publish opens as a full page after saving requirements. Saved drafts can also be selected together from the requirements table. Choose vendors once, then review each fixed requirement’s vendor quotas or share the full count with each selected vendor. Keeping drafts sends no email.
+
+Publishing multiple requirements together sends one combined invitation per vendor with all slots, individual counts, dates and portal links. Separately published requirements remain separate messages. Each requirement retains its own invitation and audit trail. Delivery groups are claimed atomically and finished together, so concurrent sender lanes cannot duplicate accepted emails. Explicit retries include only the requested failed items. Existing accepted messages are never republished by this change.

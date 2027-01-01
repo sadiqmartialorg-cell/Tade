@@ -151,3 +151,12 @@ button.action-icon:not([hidden]) { display:inline-flex; justify-content:center; 
 .action-icon svg { width:19px; height:19px; stroke:currentColor; stroke-width:1.9; fill:none; stroke-linecap:round; stroke-linejoin:round; pointer-events:none; }
 .action-icon span { pointer-events:none; }
 button.action-icon:focus-visible { outline:2px solid var(--blue); outline-offset:2px; }
+
+.pm-publish-review .pm-checklist { display:flex; flex-wrap:wrap; gap:6px 14px; padding:8px; max-height:none; }
+.pm-publish-review .pm-checklist > .pm-check + .pm-check { border-top:0; }
+.pm-publish-review > form > .pm-actions:last-child { margin-top:20px; }
+.pm-batch-review { padding:16px 0; border-top:1px solid var(--line); }
+.pm-batch-review .pm-heading { margin-bottom:4px; }
+.pm-batch-review .hint { margin:4px 0; }
+.pm-batch-quotas { display:grid; grid-template-columns:repeat(auto-fit,minmax(110px,1fr)); gap:8px; }
+.pm-batch-quotas .field { margin:0; }

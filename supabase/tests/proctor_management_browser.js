@@ -19,6 +19,13 @@ const summary=()=>({id,reference:'TV-001',customer:'GMAT',starts_at:'2031-06-03T
 export function createClient() {
   return {auth:{onAuthStateChange(){},getSession:async()=>({data:{session:{access_token:'synthetic'}}})},
     functions:{invoke:async(name,{body})=>{
+      if(role==='batch'&&body.action==='publish_batch'){
+        const rows=body.args.rows;
+        if(rows.length!==2||rows[0].vendors[0]?.id!==vendorId||rows[0].vendors[0]?.quota!==2||
+          rows[1].vendors[0]?.id!==vendorId||rows[1].vendors[0]?.quota!==null) return {error:{message:'Quota must total 2'}};
+        sessionStorage.setItem('worklog-batch-published','yes');
+        return {data:{saved:rows,mail:{accepted:1,pending:0,missing:0,check:0}}};
+      }
       if(role==='notify'&&body.action==='publish'){
         if(name!=='worklog-operations'||body.args.id!==id||body.args.vendors.length!==1||body.args.vendors[0].id!==vendorId)
           return {error:{message:'Wrong publication scope'}};
@@ -56,7 +63,7 @@ export function createClient() {
           ||args.rows[0].mode!=='fixed'||args.rows[1].customer!=='Learnosity'||args.rows[0].required!=='2')
           return {error:{message:'Invalid save payload'}};
         localStorage.setItem('worklog-test-rows','2');
-        return {data:[{id},{id:vendorId}]};
+        return {data:[{id,reference:'TV-001',revision:2},{id:vendorId,reference:'TV-002',revision:2}]};
       }
       if(action==='utilization') return {data:[{person_id:proctor.id,name:proctor.name,vendor:proctor.vendor,
         minutes:90,date:args.month+'-05',starts_at:'2031-06-03T03:30:00Z',timezone:'Asia/Kolkata',reference:'TV-001'}]};
@@ -143,6 +150,7 @@ window.addEventListener('DOMContentLoaded',async()=>{
       sessionStorage.removeItem('worklog-test-published');
       await click('TV-001 GMAT');
       await click('Review & publish');
+      check(!document.querySelector('#pmDialog').open&&document.querySelector('.pm-publish-review'),'Review should be a full page');
       check(!sessionStorage.getItem('worklog-test-published'),'Review alone sent an invitation');
       await click('Publish requirement');
       check(sessionStorage.getItem('worklog-test-published')==='1','Expected one on-publish request');
@@ -298,7 +306,7 @@ window.addEventListener('DOMContentLoaded',async()=>{
       document.body.setAttribute('data-pm-test','PASS');
       return;
     }
-    if(role==='quick'){
+    if(role==='quick'||role==='batch'){
       localStorage.removeItem('worklog-test-rows');
       await click('New requirement');
       const dlg=document.querySelector('#pmDialog');
@@ -316,9 +324,29 @@ window.addEventListener('DOMContentLoaded',async()=>{
       check(next.querySelector('[name=start_date]').value==='2095-04-22'&&!next.querySelector('[name=start_time]').value,'Carry forward the date only');
       next.querySelector('[name=start_time]').value='14:00';
       next.querySelector('[name=customer]').value='Learnosity';
+      if(role==='batch') next.querySelector('[name=mode]').value='shared';
       await click('Save 2 drafts');
       check(localStorage.getItem('worklog-test-rows')==='2','Bulk entry failed '+dlg.textContent);
       check(button('Keep as drafts'),'Bulk review missing');
+      if(role==='batch'){
+        const review=document.querySelector('[data-form=publish-batch]');
+        check(review&&!dlg.open&&review.querySelectorAll('[data-review-slot]').length===2,'Batch review must be one full page');
+        const quota=review.querySelector('[data-batch-vendor]');
+        document.querySelector('[name=vendor]').click();
+        check(quota.disabled&&quota.closest('label').hidden,'Deselected vendor still has an active quota');
+        document.querySelector('[name=vendor]').click();
+        await click('Split evenly');
+        check(quota.value==='2','Fixed quota split failed');
+        quota.value='1';
+        await click('Publish 2 requirements');
+        check(!sessionStorage.getItem('worklog-batch-published')&&review.isConnected,'Failed publish lost the review page');
+        quota.value='2';
+        await click('Publish 2 requirements');
+        check(sessionStorage.getItem('worklog-batch-published')==='yes','Mixed allocation publication missing');
+        check(!document.querySelector('.pm-publish-review')&&!dlg.open&&document.querySelector('#pmError').hidden,'Successful batch did not return to requirements');
+        document.body.setAttribute('data-pm-test','PASS');
+        return;
+      }
       await click('Keep as drafts');
       document.querySelector('#usersNav').click();await delay();
       for(let i=0;i<30&&document.querySelector('#openCreateUserButton').disabled;i++) await delay();

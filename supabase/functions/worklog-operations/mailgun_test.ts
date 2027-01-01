@@ -83,3 +83,23 @@ Deno.test('summary delivery is limited to Managed Services without copying vendo
   if(forms.length!==1||forms[0].getAll('to').join()!=='managedservices@talview.com'||
     forms[0].has('cc')||forms[0].has('bcc')||forms[0].get('html')!=='<p>Daily summary</p>') throw Error('Incorrect summary audience')
 })
+
+Deno.test('a publication batch is one vendor message with every slot and its own quota and portal link',async()=>{
+  const forms:FormData[]=[]
+  const rows=[1,2].map(i=>({id:'slot-'+i,reference:'TV-00'+i,customer:i===1?'A & <B>':'Other',
+    starts_at:'2031-06-03T03:30:00Z',timezone:'Asia/Kolkata',required:i+1,deadline:null,instructions:i===1?'<Check>\nSecond line':''}))
+  const accepted=await deliverVendorMail({
+    claim:async()=>forms.length?null:{...message,recipients:['vendor@example.test'],vendor:'Sai',batch:rows},
+    finish:async(_,state)=>{if(state!=='sent')throw Error('Batch failed')},
+  },name=>env[name],async(_,init)=>{
+    forms.push(init?.body as FormData)
+    return Response.json({id:'batch-test'})
+  })
+  const data=forms[0],html=String(data.get('html'))
+  if(accepted!==1||forms.length!==1||data.getAll('to').join()!=='vendor@example.test'||data.has('cc')||
+    data.get('subject')!=='Proctor requirements – 2 slots'||!html.includes('TV-001')||!html.includes('TV-002')||
+    !html.includes('A &amp; &lt;B&gt; Certified')||!html.includes('&lt;Check&gt;<br>Second line')||
+    !html.includes('https://talview-worklog.vercel.app/?pm=slot-2')||
+    !String(data.get('text')).includes('3 Proctors')||
+    !String(data.get('text')).startsWith('Hi Sai team,\n\nWe have raised 2 requirements.')||String(data.get('text')).includes('\\n'))throw Error('Incorrect grouped invitation')
+})

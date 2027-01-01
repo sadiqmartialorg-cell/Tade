@@ -193,7 +193,7 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
   }
   async function loadList(silent=false) {
     if(tab==='vendors') {renderVendors();return;}
-    if(silent&&(draftSelection.size||dialog.open)) return;
+    if(silent&&(draftSelection.size||dialog.open||root.querySelector('.pm-publish-review'))) return;
     const cycle=++generation;
     const rows=await call(tab==='directory'?'directory':'list',{...filters,offset,history:tab==='history'});
     if(cycle!==generation||!active()||(silent&&dialog.open)) return;
@@ -288,7 +288,7 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
     dialog.querySelector('form').requestSubmit();
   }
   function requirementCell(r) {
-    const selectable=tab==='requirements'&&!context.vendor&&r.state==='draft'&&r.mode==='shared';
+    const selectable=tab==='requirements'&&!context.vendor&&r.state==='draft';
     const choice=selectable?check('draftChoice',r.id,'<span class="pm-sr">Select '+html(r.reference)+'</span>',draftSelection.has(r.id)):'';
     const label=html(r.reference)+' '+html(r.customer);
     return `<div class="pm-requirement">${choice}
@@ -311,9 +311,9 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
           html(dateTime(r.starts_at,r.timezone)),requirementStatus(r),
           ...(context.vendor?[html(vendorCounts(r.invitation))]:[r.required,r.nominations,r.assigned,r.remaining,progress(r)])])):empty('No requirements match these filters.');
     }
-    const drafts=tab==='requirements'&&!context.vendor?list.filter(r=>r.state==='draft'&&r.mode==='shared'):[];
+    const drafts=tab==='requirements'&&!context.vendor?list.filter(r=>r.state==='draft'):[];
     if(drafts.length||draftSelection.size){
-      data=`<div class="pm-actions">${button('Select shared drafts on page','draft-page')}${button('Clear selection','draft-clear')}
+      data=`<div class="pm-actions">${button('Select drafts on page','draft-page')}${button('Clear selection','draft-clear')}
         ${button('Review & publish ('+draftSelection.size+')','draft-review','',false)}</div>`+data;
     }
     return data+pager();
@@ -604,33 +604,57 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
     dialog.close();
     toast(`${result.length} drafts saved`);
     await changeTab('requirements');
-    showDialog('Review & publish',`<p>All ${result.length} requirements are saved as drafts.</p>
-      ${button('Keep as drafts','dismiss')}
-      ${table(['Customer','Start (IST)','Allocation','Count',''],result.map((r,i)=>[
-        html(rows[i].customer),html(rows[i].local_start.replace('T',' ')),html(rows[i].mode),rows[i].required,
-        button('Review & publish','review-slot',r.id)]))}`,'none','');
+    publishBatch(result.map((r,i)=>({...r,...rows[i],required:Number(rows[i].required),
+      starts_at:new Date(rows[i].local_start+'+05:30').toISOString(),timezone:'Asia/Kolkata'})));
   }
-  function publishShared(){
+  function showPublishPage(title,body,formName,submit) {
+    if(dialog.open) dialog.close();
+    ++generation;
+    root.innerHTML=`<section class="panel pm-panel pm-publish-review"><form data-form="${formName}">
+      <div class="pm-heading"><h2>${html(title)}</h2>${button(formName==='publish'?'Keep as draft':'Keep as drafts','review-cancel')}</div>
+      <p class="hint">One email per selected vendor combines the requirements published together.</p>
+      ${body}<div class="pm-actions"><button type="submit">${html(submit)}</button></div></form></section>`;
+    root.querySelector('h2').scrollIntoView({block:'start'});
+  }
+  function publishBatch(rows) {
+    const vendors=context.vendors.filter(v=>v.active);
+    showPublishPage('Review & publish',`
+      <h3>Vendors</h3>${button('Select external vendors','all-vendors')}${button('Clear selection','clear-vendors')}
+      <div class="pm-checklist">${vendors.map(v=>check('vendor',v.id,html(v.name),!v.internal)).join('')}</div>
+      ${rows.map(r=>`<section class="pm-batch-review" data-review-slot="${html(r.id)}">
+        <div class="pm-heading"><div><strong>${html(r.reference)} · ${html(r.customer)}</strong>
+          <p class="hint">${html(dateTime(r.starts_at,r.timezone))} IST · ${r.required} proctors · ${html(r.mode)}</p></div>
+          ${r.mode==='fixed'?button('Split evenly','batch-split',r.id):''}</div>
+        ${r.mode==='fixed'?`<div class="pm-batch-quotas">${vendors.map(v=>field(v.name,
+          `<input type="number" min="0" max="10000" name="quota-${html(r.id)}-${html(v.id)}"
+            data-batch-vendor="${html(v.id)}" aria-label="${html(r.reference+' '+v.name+' quota')}" value="0">`)).join('')}</div>
+          <p class="hint">Quotas must total ${r.required}. A zero quota skips that vendor for this requirement.</p>`:
+          `<p>Each selected vendor receives the request for ${r.required} proctors.</p>`}
+      </section>`).join('')}`,'publish-batch','Publish '+rows.length+' requirements');
+    const form=root.querySelector('form');
+    form.reviewRows=rows;
+    syncBatchVendors(form);
+  }
+  function syncBatchVendors(form) {
+    const selected=new Set([...form.querySelectorAll('[name=vendor]:checked')].map(x=>x.value));
+    for(const input of form.querySelectorAll('[data-batch-vendor]')){
+      input.disabled=!selected.has(input.dataset.batchVendor);
+      input.closest('label').hidden=input.disabled;
+    }
+  }
+  function publishSelectedDrafts() {
     const rows=[...draftSelection.values()];
-    if(!rows.length) throw Error('Choose shared drafts to publish.');
-    if(rows.length>50) throw Error('Select up to 50 drafts per batch.');
-    showDialog('Publish shared requirements',`
-      ${table(['ID','Customer','Start','Count'],rows.map(r=>[html(r.reference),html(r.customer),html(dateTime(r.starts_at,r.timezone)),r.required]))}
-      <h3>Vendors for all ${rows.length} drafts</h3>
-      <p class="hint">Each selected vendor can nominate up to the count shown for each slot.</p>
-      ${button('Select external vendors','all-vendors')}${button('Clear selection','clear-vendors')}
-      <div class="pm-checklist">${context.vendors.filter(v=>v.active).map(v=>
-        check('vendor',v.id,html(v.name)+' <small>'+html(v.internal?'Internal':context.manage?
-          v.contacts.filter(c=>c.notify).map(c=>c.email).join(', ')||'No notification contacts':'Contacts in vendor settings')+'</small>')).join('')}</div>`,
-      'publish-shared','Publish '+rows.length+' requirements');
+    if(!rows.length) throw Error('Choose drafts to publish.');
+    if(rows.length>300) throw Error('Select up to 300 drafts per batch.');
+    publishBatch(rows);
   }
   function publishForm(reallocate=false,r=requirement) {
     const fixed=r.mode==='fixed';
     const invited=new Map(r.vendors.map(v=>[v.vendor_id,v]));
     const options=context.vendors.filter(v=>reallocate?invited.has(v.id):v.active);
-    showDialog(reallocate?'Reallocate fixed quotas':'Review & publish',`
+    const display=reallocate?showDialog:showPublishPage;
+    display(reallocate?'Reallocate fixed quotas':'Review & publish',`
       ${slotTitle(r)}<p>${r.required} required · ${fixed?'Fixed':'Shared'}</p>
-      ${reallocate?'':button('Keep as draft','dismiss')}
       <input type="hidden" name="id" value="${html(r.id)}"><input type="hidden" name="revision" value="${html(r.revision)}">
       <p class="hint">${fixed?'The vendor quotas must add up to the target.':'Each selected vendor can nominate up to the full target.'}</p>
       ${reallocate?field('New target',`<input type="number" min="1" max="10000" name="required" value="${r.required}" required>`):''}
@@ -895,6 +919,10 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
         reviewSelection(action,[{...p,id:value}]);
       }
       else if(command==='tab') await changeTab(value);
+      else if(command==='review-cancel'){
+        if(requirement) await openDetail(requirement.id,true);
+        else await loadList();
+      }
       else if(command==='review-slot'){
         dialog.close();
         await openDetail(value);
@@ -915,14 +943,22 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
       else if(command==='page') {offset=Math.max(0,offset+Number(value)*50);await loadList();}
       else if(command==='draft-page'||command==='draft-clear'){
         if(command==='draft-clear') draftSelection.clear();
-        else for(const row of list) if(row.state==='draft'&&row.mode==='shared') draftSelection.set(row.id,row);
+        else for(const row of list) if(row.state==='draft') draftSelection.set(row.id,row);
         $('pmListResults').innerHTML=listResults();
-      } else if(command==='draft-review') publishShared();
+      } else if(command==='draft-review') publishSelectedDrafts();
       else if(command==='split-seats'){
-        const selected=[...dialog.querySelectorAll('[name=vendor]:checked')];
-        const target=Number(dialog.querySelector('[name=required]')?.value||requirement.required);
+        const form=control.closest('form');
+        const selected=[...form.querySelectorAll('[name=vendor]:checked')];
+        const target=Number(form.querySelector('[name=required]')?.value||requirement.required);
         if(!selected.length||selected.length>target) throw Error('Choose between one and '+target+' vendors.');
-        selected.forEach((box,i)=>dialog.querySelector('[name=quota-'+box.value+']').value=Math.floor(target/selected.length)+Number(i<target%selected.length));
+        selected.forEach((box,i)=>form.querySelector('[name=quota-'+box.value+']').value=Math.floor(target/selected.length)+Number(i<target%selected.length));
+      }
+      else if(command==='batch-split'){
+        const form=control.closest('form'),row=form.reviewRows.find(r=>r.id===value);
+        const selected=[...form.querySelectorAll('[name=vendor]:checked')];
+        if(!selected.length) throw Error('Choose a vendor first.');
+        selected.forEach((box,i)=>form.elements['quota-'+row.id+'-'+box.value].value=
+          Math.floor(row.required/selected.length)+Number(i<row.required%selected.length));
       }
       else if(command==='new'||command==='import-slots'&&!dialog.open){
         const cycle=generation;
@@ -956,7 +992,9 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
       } else if(command==='certified-csv') await certifiedTemplate();
       else if(command==='all-vendors'||command==='clear-vendors'){
         const ids=new Set(context.vendors.filter(v=>!v.internal&&v.active).map(v=>v.id));
-        for(const box of dialog.querySelectorAll('[name=vendor]')) box.checked=command==='all-vendors'&&ids.has(box.value);
+        const form=control.closest('form');
+        for(const box of form.querySelectorAll('[name=vendor]')) box.checked=command==='all-vendors'&&ids.has(box.value);
+        if(form.reviewRows) syncBatchVendors(form);
       }
       else if(command==='edit') requirementForm(requirement);
       else if(command==='duplicate') requirementForm(requirement,true);
@@ -1042,13 +1080,15 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
         case 'replace_booking': await change(form.dataset.form,args,form.dataset.form==='replace_booking'?'Replacement submitted for approval':'Booking released');break;
         case 'read-slots': requirementForm({},false,readSlots(await form.elements.file.files[0].text()));break;
         case 'save-requirement': await saveSlots(form,args);break;
-        case 'publish-shared': {
-          const rows=[...draftSelection.values()].map(({id,revision})=>({id,revision}));
-          const vendors=fields.getAll('vendor').map(id=>({id}));
-          if(!vendors.length) throw Error('Choose at least one vendor.');
-          const {mail}=await publishRequirements('publish_shared',{rows,vendors});
-          dialog.close();
-          toast(publicationNotice(rows.length+' shared requirements published',mail));
+        case 'publish-batch': {
+          const chosen=fields.getAll('vendor');
+          if(!chosen.length) throw Error('Choose at least one vendor.');
+          const rows=form.reviewRows.map(r=>({id:r.id,revision:r.revision,
+            vendors:chosen.map(id=>({id,quota:r.mode==='fixed'?Number(fields.get('quota-'+r.id+'-'+id)):null}))
+              .filter(v=>r.mode!=='fixed'||v.quota>0)}));
+          const {mail}=await publishRequirements('publish_batch',{rows});
+          error();
+          toast(publicationNotice(rows.length+' requirements published',mail));
           draftSelection.clear();
           await loadList();
           break;
@@ -1098,7 +1138,7 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
     finally {busy=false;if(submit) submit.disabled=false;}
   }
   async function refresh() {
-    if(!active()||!context||busy||dialog.open||document.hidden||Date.now()-lastChecked<8000) return;
+    if(!active()||!context||busy||dialog.open||root.querySelector('.pm-publish-review')||document.hidden||Date.now()-lastChecked<8000) return;
     lastChecked=Date.now();
     try {
       if(requirement) {
@@ -1121,6 +1161,10 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
     } catch(e) {if(active()) error(errorMessage(e));}
   }
   root.addEventListener('change',event=>{
+    if(event.target.name==='vendor'&&event.target.closest('[data-form=publish-batch]')){
+      syncBatchVendors(event.target.closest('form'));
+      return;
+    }
     if(event.target.name==='draftChoice'){
       const id=event.target.value;
       if(event.target.checked) draftSelection.set(id,list.find(r=>r.id===id));

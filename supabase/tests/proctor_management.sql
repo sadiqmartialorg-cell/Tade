@@ -320,4 +320,55 @@ begin
   perform public.pm_finish_email((msg->>'id')::bigint,'sent','synthetic');
   perform pg_temp.pm_assert(public.pm_publication_totals(slots)->>'accepted'='1','publication response counts accepted messages');
 end $$;
+
+do $$
+declare
+  one jsonb; two jsonb; bad_one jsonb; bad_two jsonb; vendors jsonb; posted jsonb;
+  sai uuid; avner uuid; first jsonb; second jsonb; slots uuid[];
+begin
+  perform pg_temp.pm_as(1);
+  select id into sai from proctor_management.vendors where code='SAI';
+  select id into avner from proctor_management.vendors where code='AVNER';
+  update proctor_management.vendors set contacts=jsonb_build_array(
+    jsonb_build_object('email',case code when 'SAI' then 'sai@batch.example.test' else 'avner@batch.example.test' end,'notify',true))
+    where code in ('SAI','AVNER');
+  one:=pg_temp.pm_new('GMAT',2,75,'fixed');
+  two:=pg_temp.pm_new('Learnosity',3,76,'shared');
+  vendors:=jsonb_build_array(jsonb_build_object('id',sai,'quota',1),jsonb_build_object('id',avner,'quota',1));
+  posted:=public.proctor_management_api('publish_batch',jsonb_build_object('rows',
+    jsonb_build_array(one||jsonb_build_object('vendors',vendors),two||jsonb_build_object('vendors',vendors))));
+  assert jsonb_array_length(posted)=2;
+  slots:=array[(one->>'id')::uuid,(two->>'id')::uuid];
+  assert (select count(distinct batch_id)=1 from proctor_management.outbox where requirement_id=any(slots));
+  first:=public.pm_claim_publication_email(now()-interval '1 minute',slots);
+  second:=public.pm_claim_publication_email(now()-interval '1 minute',slots);
+  assert jsonb_array_length(first->'batch')=2 and jsonb_array_length(second->'batch')=2;
+  assert first->>'vendor' is distinct from second->>'vendor';
+  assert public.pm_claim_publication_email(now()-interval '1 minute',slots) is null;
+  perform public.pm_finish_email((first->>'id')::bigint,'sent','synthetic-one-envelope');
+  assert (public.pm_publication_totals(slots)->>'accepted')::int=1;
+  assert (select count(*) from proctor_management.outbox where requirement_id=any(slots) and state='sent')=2;
+  perform public.pm_finish_email((second->>'id')::bigint,'failed',null);
+  perform public.proctor_management_api('retry_email',jsonb_build_object(
+    'id',(select requirement_id from proctor_management.outbox where id=(second->>'id')::bigint),'message_id',second->>'id'));
+  second:=public.pm_claim_publication_email(now()-interval '1 minute',slots);
+  assert jsonb_array_length(second->'batch')=1;
+  perform public.pm_finish_email((second->>'id')::bigint,'sent','synthetic-retry');
+  assert (public.pm_publication_totals(slots)->>'accepted')::int=2;
+  assert (select count(*) from proctor_management.outbox where requirement_id=any(slots) and attempts>1)=1;
+  bad_one:=pg_temp.pm_new('GMAT',2,80,'fixed');
+  bad_two:=pg_temp.pm_new('Learnosity',2,81,'fixed');
+  begin
+    perform public.proctor_management_api('publish_batch',jsonb_build_object('rows',jsonb_build_array(
+      bad_one||jsonb_build_object('vendors',jsonb_build_array(jsonb_build_object('id',sai,'quota',2))),
+      bad_two||jsonb_build_object('vendors',jsonb_build_array(jsonb_build_object('id',sai,'quota',1))))));
+    raise exception 'Expected invalid fixed quota to reject the batch';
+  exception when others then
+    if sqlerrm not like '%quotas must total%' then raise; end if;
+  end;
+  assert (select count(*) from proctor_management.requirements where id in ((bad_one->>'id')::uuid,(bad_two->>'id')::uuid) and state='draft')=2;
+  assert not exists(select from proctor_management.outbox where requirement_id in ((bad_one->>'id')::uuid,(bad_two->>'id')::uuid));
+  perform pg_temp.pm_as(4);
+  perform pg_temp.pm_reject('publish_batch',jsonb_build_object('rows',jsonb_build_array(bad_one||jsonb_build_object('vendors',vendors))),'not enabled');
+end $$;
 rollback;

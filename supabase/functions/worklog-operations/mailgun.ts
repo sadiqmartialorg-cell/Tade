@@ -1,4 +1,5 @@
-type Message = {id:number|string,recipient:string,recipients?:string[],subject:string,body:string,html?:string}
+type BatchRequirement = {id:string,reference:string,customer:string,starts_at:string,timezone:string,required:number,deadline:string|null,instructions:string}
+type Message = {id:number|string,recipient:string,recipients?:string[],subject:string,body:string,html?:string,batch?:BatchRequirement[],vendor?:string}
 const summaryRecipient='managedservices@talview.com'
 type Outcome = 'sent'|'failed'|'uncertain'
 type Queue = {
@@ -18,6 +19,32 @@ function renderMessage(body:string){
       (_,id)=>`<a href="${worklogUrl}/?pm=${id}">Talview Work Log</a>`)
     .replaceAll('{{WORKLOG_URL}}',worklogUrl).replaceAll('\n','<br>')
   return {text,html}
+}
+
+function renderBatch(vendor:string,rows:BatchRequirement[]) {
+  const date=(value:string,zone:string)=>new Intl.DateTimeFormat('en-IN',{timeZone:zone,dateStyle:'medium',timeStyle:'short'}).format(new Date(value))
+  const subject='Proctor requirements – '+rows.length+' slots'
+  const greeting='Hi '+vendor+' team,'
+  const introduction='We have raised '+rows.length+' requirements. Kindly help us fill them in Talview Work Log.'
+  const details=rows.map(r=>({
+    ...r,start:date(r.starts_at,r.timezone)+' '+r.timezone,
+    url:worklogUrl+'/?pm='+encodeURIComponent(r.id),
+    due:r.deadline?date(r.deadline,r.timezone)+' '+r.timezone:'—',
+  }))
+  const text=greeting+'\n\n'+introduction+'\n\n'+details.map(r=>[
+    r.reference+' · '+r.customer+' · '+r.start,
+    'Proctor Requirement – '+r.required+' Proctors – '+r.customer+' Certified',
+    ...(r.deadline?['Reply by '+r.due]:[]),...(r.instructions?[r.instructions]:[]),r.url,
+  ].join('\n')).join('\n\n')+'\n\nThank you\n\nRegards,\nManaged Services Team, Talview'
+  const cell=(value:string|number)=>'<td style="padding:9px;border:1px solid #dce3eb">'+escapeHtml(String(value))+'</td>'
+  const html='<div style="font-family:Arial,sans-serif"><p>'+escapeHtml(greeting)+'</p><p>'+escapeHtml(introduction)+'</p>'+
+    '<table style="border-collapse:collapse;width:100%;font-size:13px"><thead><tr>'+
+    ['Requirement','Customer / certification','Start','Proctors','Reply by','Portal'].map(h=>'<th style="text-align:left;padding:9px;background:#edf3fa;border:1px solid #dce3eb">'+h+'</th>').join('')+
+    '</tr></thead><tbody>'+details.map(r=>'<tr>'+cell(r.reference)+cell(r.customer+' Certified')+cell(r.start)+cell(r.required)+cell(r.due)+
+      '<td style="padding:9px;border:1px solid #dce3eb"><a href="'+r.url+'">Talview Work Log</a></td></tr>'+
+      (r.instructions?'<tr><td colspan="6" style="padding:9px;border:1px solid #dce3eb">'+escapeHtml(r.instructions).replaceAll('\n','<br>')+'</td></tr>':'')).join('')+
+    '</tbody></table><p>Thank you</p><p>Regards,<br>Managed Services Team, Talview</p></div>'
+  return {subject,text,html}
 }
 
 async function deliverMail(queue:Queue,read:(key:string)=>string|undefined,send:typeof fetch,summary:boolean) {
@@ -46,8 +73,9 @@ async function deliverMail(queue:Queue,read:(key:string)=>string|undefined,send:
       continue
     }
     for(const email of team) form.append('to',email)
-    form.set('subject',message.subject.replace(/[\r\n]+/g,' '))
-    const content=renderMessage(message.body)
+    const content=!summary&&message.batch&&message.batch.length>1?renderBatch(message.vendor||'Vendor',message.batch):
+      {subject:message.subject,...renderMessage(message.body)}
+    form.set('subject',content.subject.replace(/[\r\n]+/g,' '))
     form.set('text',content.text)
     form.set('html',summary&&message.html?message.html:content.html)
     form.set('o:tracking','no')
