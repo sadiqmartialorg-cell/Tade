@@ -1,4 +1,5 @@
-import {deliverVendorMail} from './mailgun.ts'
+import {formatDailySummary} from './daily-summary.ts'
+import {deliverVendorMail,deliverSummaryMail} from './mailgun.ts'
 import { createClient } from 'npm:@supabase/supabase-js@2.57.0'
 import webPush from 'npm:web-push@3.6.7'
 import {isBrowserPushEndpoint,scheduledIdentity,vapidKeys} from './security.ts'
@@ -363,6 +364,21 @@ async function dispatchVendorMail(publicationIds?:string[]){
   return accepted
 }
 
+async function dispatchDailySummary() {
+  let claimed=false
+  return await deliverSummaryMail({
+    claim:async since=>{
+      if(claimed) return null
+      claimed=true
+      const report=await result(admin.rpc('pm_claim_daily_summary',{enabled_since:since}))
+      return report?{id:report.id,recipient:'managedservices@talview.com',...formatDailySummary(report.payload)}:null
+    },
+    finish:async(id,state,providerId)=>{
+      await result(admin.rpc('pm_finish_daily_summary',{day:id,outcome:state,provider_id:providerId}))
+    },
+  },name=>Deno.env.get(name))
+}
+
 type PublishedSlot={id:string}
 async function sendPublicationEmails(saved:PublishedSlot|PublishedSlot[]){
   const ids=(Array.isArray(saved)?saved:[saved]).map(slot=>slot.id)
@@ -440,9 +456,17 @@ Deno.serve(async request=>{
   if(request.method!=='POST')return reply({error:'Method not allowed'},405)
   try{
     const body=await request.json(),action=String(body.action||''),args=body.args||{}
+    if(action==='daily_proctor_summary'){
+      const token=request.headers.get('x-worklog-summary-token')
+      if(!token || token.length!==64 || !await result(admin.rpc('pm_daily_summary_authorized',{token})))return reply({error:'Not authorized'},401)
+      return reply({accepted:await dispatchDailySummary()})
+    }
     if(action==='tick'){
       if(!await scheduledIdentity(request))return reply({error:'Not authorized'},401)
-      const reminders=await tick()
+      let summaryAccepted=0,summaryError=false
+      try {summaryAccepted=await dispatchDailySummary()}
+      catch {summaryError=true;console.error('Daily proctor summary unavailable')}
+      const reminders={...await tick(),summaryAccepted,summaryError}
       try {
         const accepted=await dispatchVendorMail()
         return reply({...reminders,accepted})

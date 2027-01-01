@@ -1,9 +1,9 @@
-type Message = {id:number,recipient:string,recipients?:string[],subject:string,body:string}
-const requirementCc='managedservices@talview.com'
+type Message = {id:number|string,recipient:string,recipients?:string[],subject:string,body:string,html?:string}
+const summaryRecipient='managedservices@talview.com'
 type Outcome = 'sent'|'failed'|'uncertain'
 type Queue = {
   claim:(since:string)=>Promise<Message|null>
-  finish:(id:number,state:Outcome,providerId:string|null)=>Promise<void>
+  finish:(id:number|string,state:Outcome,providerId:string|null)=>Promise<void>
 }
 const worklogUrl='https://talview-worklog.vercel.app'
 const escapeHtml=(text:string)=>text.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
@@ -20,7 +20,7 @@ function renderMessage(body:string){
   return {text,html}
 }
 
-export async function deliverVendorMail(queue:Queue,read:(key:string)=>string|undefined,send=fetch) {
+async function deliverMail(queue:Queue,read:(key:string)=>string|undefined,send:typeof fetch,summary:boolean) {
   const since=read('WORKLOG_MAILGUN_START')
   if(!since || !Number.isFinite(Date.parse(since)) || Date.parse(since)>Date.now()) return 0
   const domain=read('WORKLOG_MAILGUN_DOMAIN')?.trim().toLowerCase()
@@ -40,17 +40,16 @@ export async function deliverVendorMail(queue:Queue,read:(key:string)=>string|un
     }
     const form=new FormData()
     form.set('from','Talview WorkLog <worklog@'+domain+'>')
-    const team=[...new Set(recipients.map(email=>email.toLowerCase()))].filter(email=>email!==requirementCc)
+    const team=[...new Set(recipients.map(email=>email.toLowerCase()))].filter(email=>summary?email===summaryRecipient:email!==summaryRecipient)
     if(!team.length){
       await queue.finish(message.id,'failed',null)
       continue
     }
     for(const email of team) form.append('to',email)
-    form.set('cc',requirementCc)
     form.set('subject',message.subject.replace(/[\r\n]+/g,' '))
     const content=renderMessage(message.body)
     form.set('text',content.text)
-    form.set('html',content.html)
+    form.set('html',summary&&message.html?message.html:content.html)
     form.set('o:tracking','no')
     form.set('v:worklog_id',String(message.id))
     let state:Outcome='uncertain', providerId:string|null=null
@@ -70,4 +69,11 @@ export async function deliverVendorMail(queue:Queue,read:(key:string)=>string|un
     if(state==='uncertain') break
   }
   return accepted
+}
+
+export function deliverVendorMail(queue:Queue,read:(key:string)=>string|undefined,send=fetch) {
+  return deliverMail(queue,read,send,false)
+}
+export function deliverSummaryMail(queue:Queue,read:(key:string)=>string|undefined,send=fetch) {
+  return deliverMail(queue,read,send,true)
 }

@@ -1,4 +1,4 @@
-import {deliverVendorMail} from './mailgun.ts'
+import {deliverVendorMail,deliverSummaryMail} from './mailgun.ts'
 
 const env:Record<string,string>={
   WORKLOG_MAILGUN_START:'2026-01-01T00:00:00Z',
@@ -15,7 +15,7 @@ Deno.test('delivery is disabled until activation and rejects injected recipient 
     finish:async (_,state)=>{if(state!=='failed') throw Error('Multiple recipients allowed')},
   },name=>env[name],disabled)
 })
-Deno.test('one envelope per team with a single CC, an escaped portal link and a text fallback',async()=>{
+Deno.test('one envelope per team with no Managed Services copy, an escaped portal link and a text fallback',async()=>{
   const cc='managedservices@talview.com'
   const teams=[['first@example.test','second@example.test','FIRST@example.test',cc.toUpperCase()],['other@example.test']]
   const bodies:FormData[]=[]
@@ -32,7 +32,7 @@ Deno.test('one envelope per team with a single CC, an escaped portal link and a 
   if(accepted!==2||bodies[0].getAll('to').join()!=='first@example.test,second@example.test'||
     bodies[1].getAll('to').join()!=='other@example.test') throw Error('Expected separate vendor envelopes')
   for(const data of bodies){
-    if(data.getAll('cc').length!==1||data.get('cc')!==cc) throw Error('Incorrect CC')
+    if(data.has('cc')||data.has('bcc')||String(data.getAll('to')).includes(cc)) throw Error('Unexpected Managed Services copy')
     const html=String(data.get('html'))
     if(!html.includes('A&amp;M')||!html.includes('<strong>LangChain &amp; &lt;Test&gt; on 01 Jan 2027 | 09:30 PM</strong>')||
       !String(data.get('text')).includes('LangChain & <Test> on 01 Jan 2027 | 09:30 PM.')||
@@ -67,4 +67,19 @@ Deno.test('provider acceptance, rejection and ambiguous timeouts are distinguish
     })
     if(!completed||accepted!==Number(code===200)) throw Error('Incorrect acceptance count')
   }
+})
+
+Deno.test('summary delivery is limited to Managed Services without copying vendors',async()=>{
+  const forms:FormData[]=[]
+  let completed=false
+  await deliverSummaryMail({
+    claim:async()=>completed?null:{...message,recipient:'managedservices@talview.com',
+      recipients:['vendor@example.test','managedservices@talview.com'],html:'<p>Daily summary</p>'},
+    finish:async(_,state)=>{if(state!=='sent') throw Error('Summary failed');completed=true},
+  },name=>env[name],async(_,init)=>{
+    forms.push(init?.body as FormData)
+    return Response.json({id:'summary-test'})
+  })
+  if(forms.length!==1||forms[0].getAll('to').join()!=='managedservices@talview.com'||
+    forms[0].has('cc')||forms[0].has('bcc')||forms[0].get('html')!=='<p>Daily summary</p>') throw Error('Incorrect summary audience')
 })

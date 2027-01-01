@@ -29,9 +29,17 @@ Use Mailgun's US sending domain with its existing Cloudflare SPF and DKIM record
 
 Delivery stays off until an administrator sets `WORKLOG_MAILGUN_START` to an approved UTC activation time in ISO 8601 format. Use a new cutoff for each activation to exclude the backlog. Delete that secret to pause. On Publish the server commits the signed-in user’s allocation, then sends only the selected vendors’ invitations through Mailgun. Staff see acceptance, outstanding messages and missing contacts separately. Shared publication follows the same flow. Saving a draft and reviewing the vendor checklist send no invitations. The authenticated reminder job also runs as a fallback. A run can process up to three batches of ten eligible messages. Only active external vendor contacts with notifications enabled are eligible. The email queue shows provider acceptance. Check Mailgun Logs for delivery or an uncertain result before considering a resend. The scheduled job does not retry ambiguous submissions.
 
-Each published requirement creates one message per external vendor. The To field lists that vendor's opted-in contacts together, so teammates can see one another’s addresses. Managed Services receives one CC per vendor message. Queuing snapshots the team, then the sender rechecks notification preferences before claiming the message. A contact added later receives future events only.
+Each published requirement creates one message per external vendor. The To field lists that vendor's opted-in contacts together, so teammates can see one another’s addresses. Vendor invitations have no CC or BCC. Queuing snapshots the team, then the sender rechecks notification preferences before claiming the message. A contact added later receives future events only.
 
 Publishing highlights the customer and local slot date and time in the introduction, with the vendor’s quota, certification and direct portal link. Only publishing a requirement generates vendor mail. Edits, quota changes, cancellations and all staffing decisions stay in the portal. The scheduler and manual retries can only deliver outstanding publication invitations for eligible open requirements. Failed messages need an explicit retry. A legacy queue entry marked grouped is represented by the combined message for that vendor and event.
+
+## Daily Managed Services summary
+
+Supabase Cron invokes the summary at 05:30 UTC (11:00 IST) daily. It covers the preceding IST calendar day’s published requirements and assignment decisions, including direct assignments, declines, unassignments and withdrawals of confirmed bookings. The recipient is managedservices@talview.com, with no CC or BCC. Quiet days receive an empty-activity summary. Session metadata reflects the portal at summary time.
+
+The migration starts with today’s activity in tomorrow’s report. The unique report date prevents concurrent scheduler and fallback runs from sending an accepted summary again. Snapshots are retained for consistent retries. Definitively rejected requests can retry after 15 minutes, up to three attempts. Ambiguous delivery is held for review. The existing GitHub reminder job is a fallback after 11:00 IST.
+
+The Cron token is generated in Supabase Vault and authorizes only the summary action. Browser roles cannot read the summary table, request queues or token verifier. Vendor contact preferences apply to the instant invitations.
 
 ## Controlled rollout
 
