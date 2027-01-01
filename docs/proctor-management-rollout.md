@@ -31,7 +31,7 @@ Delivery stays off until an administrator sets `WORKLOG_MAILGUN_START` to an app
 
 Each requirement event creates one message per external vendor. The To field lists that vendor's opted-in contacts together, so teammates can see one another’s addresses. Managed Services receives one CC per vendor message. Queuing snapshots the team, then the sender rechecks notification preferences before claiming the message. A contact added later receives future events only.
 
-Publishing sends the vendor’s quota, certification, start time and a direct portal link. Schedule, customer, target or deadline edits on an open requirement, quota reallocations, cancellations and staff decisions on nominations are separate updates. Direct assignment skips decision email. The scheduler claims only queued messages. Failed messages need an explicit retry. A legacy queue entry marked grouped is represented by the combined message for that vendor and event.
+Publishing highlights the customer and local slot date and time in the introduction, with the vendor’s quota, certification and direct portal link. Schedule, customer, target or deadline edits on an open requirement, quota reallocations and cancellations send separate updates. Assignment, rejection and unassignment are portal-only for both vendor nominations and direct bookings. The scheduler claims only queued messages. Failed messages need an explicit retry. A legacy queue entry marked grouped is represented by the combined message for that vendor and event.
 
 ## Controlled rollout
 

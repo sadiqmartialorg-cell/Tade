@@ -10,8 +10,12 @@ const escapeHtml=(text:string)=>text.replaceAll('&','&amp;').replaceAll('<','&lt
 
 function renderMessage(body:string){
   const text=body.replaceAll('{{WORKLOG_URL}}',worklogUrl)
-  const html=escapeHtml(body).replace(/\{\{WORKLOG_URL\}\}\/\?pm=([a-f0-9-]+)/gi,
-    (_,id)=>`<a href="${worklogUrl}/?pm=${id}">Talview Work Log</a>`)
+  // Emphasize just the slot in the invitation. Escape vendor and customer text first.
+  const html=escapeHtml(body)
+    .replace(/^(We have raised requirement \S+ for )(.+ on \d{2} [A-Za-z]{3} \d{4} \| \d{2}:\d{2} [AP]M)(?=\. Kindly )/m,
+      '$1<strong>$2</strong>')
+    .replace(/\{\{WORKLOG_URL\}\}\/\?pm=([a-f0-9-]+)/gi,
+      (_,id)=>`<a href="${worklogUrl}/?pm=${id}">Talview Work Log</a>`)
     .replaceAll('{{WORKLOG_URL}}',worklogUrl).replaceAll('\n','<br>')
   return {text,html}
 }

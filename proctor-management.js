@@ -106,7 +106,7 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
   async function call(action,args={}) {
     const {data,error}=await supabase.rpc('proctor_management_api',{p_action:action,p_args:args});
     if (error) throw error;
-    if(['reallocate','cancel','decision','retry_email'].includes(action)||
+    if(['reallocate','cancel','retry_email'].includes(action)||
       (action==='save_requirement'&&requirement?.state==='open')){
       // Saving a requirement commits the notification queue transaction first.
       // A failed wake-up must not turn a committed save into a failed action.
@@ -981,7 +981,7 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
         currentOutbox=await call('outbox',{id:requirement.id});
         showDialog('Email queue',currentOutbox.length?table(['Vendor','Recipient','Subject','Status','Actions'],currentOutbox.map(q=>[
           html(q.vendor),html(q.recipient||'Missing contact'),html(q.subject),html(q.state==='sent'?'Accepted by Mailgun':q.state.replaceAll('_',' ')),
-          button('Preview','email-preview',q.id)+(q.state==='failed'&&context.manage?button('Retry','retry-email',q.id):'')])):empty('No queued emails.'),'none','');
+          button('Preview','email-preview',q.id)+(q.state==='failed'&&!q.event_key.startsWith('decision-')&&context.manage?button('Retry','retry-email',q.id):'')])):empty('No queued emails.'),'none','');
       } else if(command==='email-preview') {
         const message=currentOutbox.find(item=>String(item.id)===value);
         showDialog('Email preview',`<strong>${html(message.subject)}</strong>

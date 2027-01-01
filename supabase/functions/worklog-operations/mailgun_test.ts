@@ -21,7 +21,7 @@ Deno.test('one envelope per team with a single CC, an escaped portal link and a 
   const bodies:FormData[]=[]
   const accepted=await deliverVendorMail({
     claim:async()=>bodies.length<teams.length?{...message,id:bodies.length,recipients:teams[bodies.length],
-      body:'Hi A&M team,\n\n<Check> {{WORKLOG_URL}}/?pm=42'}:null,
+      body:'Hi A&M team,\n\nWe have raised requirement TV-001 for LangChain & <Test> on 01 Jan 2027 | 09:30 PM. Kindly help us fill this requirement immediately in the portal {{WORKLOG_URL}}/?pm=42.'}:null,
     finish:async (id,state)=>{
       if(id!==bodies.length-1||state!=='sent') throw Error('Unexpected delivery result')
     },
@@ -34,7 +34,8 @@ Deno.test('one envelope per team with a single CC, an escaped portal link and a 
   for(const data of bodies){
     if(data.getAll('cc').length!==1||data.get('cc')!==cc) throw Error('Incorrect CC')
     const html=String(data.get('html'))
-    if(!html.includes('A&amp;M')||!html.includes('&lt;Check&gt;')||
+    if(!html.includes('A&amp;M')||!html.includes('<strong>LangChain &amp; &lt;Test&gt; on 01 Jan 2027 | 09:30 PM</strong>')||
+      !String(data.get('text')).includes('LangChain & <Test> on 01 Jan 2027 | 09:30 PM.')||
       !html.includes('<a href="https://talview-worklog.vercel.app/?pm=42">Talview Work Log</a>')||
       !String(data.get('text')).includes('https://talview-worklog.vercel.app/?pm=42')) throw Error('Incorrect link or escaping')
   }
