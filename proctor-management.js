@@ -97,7 +97,7 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
   function publicationNotice(message,mail){
     if(!mail) return message+'. Check the email queue for delivery status.';
     const counts=[];
-    if(mail.accepted) counts.push(mail.accepted+' accepted for sending');
+    if(mail.accepted) counts.push(mail.accepted+' accepted by Mailgun');
     if(mail.pending) counts.push(mail.pending+' queued');
     if(mail.check) counts.push(mail.check+' need review');
     if(mail.missing) counts.push(mail.missing+' missing vendor contact'+(mail.missing===1?'':'s'));
@@ -978,7 +978,7 @@ export function setupProctorManagement({supabase,getModules,toast,closeUserDrawe
       } else if(command==='outbox') {
         currentOutbox=await call('outbox',{id:requirement.id});
         showDialog('Email queue',currentOutbox.length?table(['Vendor','Recipient','Subject','Status','Actions'],currentOutbox.map(q=>[
-          html(q.vendor),html(q.recipient||'Missing contact'),html(q.subject),html(q.state==='sent'?'Accepted for sending':q.state.replaceAll('_',' ')),
+          html(q.vendor),html(q.recipient||'Missing contact'),html(q.subject),html(q.state==='sent'?'Accepted by Mailgun':q.state.replaceAll('_',' ')),
           button('Preview','email-preview',q.id)+(q.state==='failed'&&q.event_key==='publish'&&context.manage?button('Retry','retry-email',q.id):'')])):empty('No queued emails.'),'none','');
       } else if(command==='email-preview') {
         const message=currentOutbox.find(item=>String(item.id)===value);

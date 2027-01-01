@@ -1,4 +1,4 @@
-import {deliverVendorMail} from './brevo.ts'
+import {deliverVendorMail} from './mailgun.ts'
 import { createClient } from 'npm:@supabase/supabase-js@2.57.0'
 import webPush from 'npm:web-push@3.6.7'
 import {isBrowserPushEndpoint,scheduledIdentity,vapidKeys} from './security.ts'

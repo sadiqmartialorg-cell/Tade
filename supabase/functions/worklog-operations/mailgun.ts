@@ -21,11 +21,12 @@ function renderMessage(body:string){
 }
 
 export async function deliverVendorMail(queue:Queue,read:(key:string)=>string|undefined,send=fetch) {
-  const since=read('WORKLOG_BREVO_START')
+  const since=read('WORKLOG_MAILGUN_START')
   if(!since || !Number.isFinite(Date.parse(since)) || Date.parse(since)>Date.now()) return 0
-  const key=read('WORKLOG_BREVO_KEY')?.trim()
-  if(!key) return 0
-  const endpoint='https://api.brevo.com/v3/smtp/email'
+  const domain=read('WORKLOG_MAILGUN_DOMAIN')?.trim().toLowerCase()
+  const key=read('WORKLOG_MAILGUN_KEY')?.trim()
+  if(!key||!domain||!/^mg\.[a-z0-9.-]+\.[a-z]{2,}$/.test(domain)) return 0
+  const endpoint='https://api.mailgun.net/v3/'+domain+'/messages'
   let accepted=0
   const until=Date.now()+10000
   for(let i=0;i<10&&Date.now()<until;i++){
@@ -37,34 +38,33 @@ export async function deliverVendorMail(queue:Queue,read:(key:string)=>string|un
       await queue.finish(message.id,'failed',null)
       continue
     }
+    const form=new FormData()
+    form.set('from','Talview WorkLog <worklog@'+domain+'>')
     const team=[...new Set(recipients.map(email=>email.toLowerCase()))].filter(email=>email!==requirementCc)
     if(!team.length){
       await queue.finish(message.id,'failed',null)
       continue
     }
+    for(const email of team) form.append('to',email)
+    form.set('cc',requirementCc)
+    form.set('subject',message.subject.replace(/[\r\n]+/g,' '))
     const content=renderMessage(message.body)
-    const payload={
-      sender:{name:'Talview WorkLog',email:'worklog@worklog.snapshadenet.com'},
-      to:team.map(email=>({email})),
-      cc:[{email:requirementCc}],
-      subject:message.subject.replace(/[\r\n]+/g,' '),
-      textContent:content.text,
-      htmlContent:content.html,
-      headers:{'X-Worklog-Id':String(message.id)},
-    }
+    form.set('text',content.text)
+    form.set('html',content.html)
+    form.set('o:tracking','no')
+    form.set('v:worklog_id',String(message.id))
     let state:Outcome='uncertain', providerId:string|null=null
     try{
       const response=await send(endpoint,{
-        method:'POST',headers:{'api-key':key,'content-type':'application/json',accept:'application/json'},
-        body:JSON.stringify(payload),redirect:'error',signal:AbortSignal.timeout(6000),
+        method:'POST',headers:{Authorization:'Basic '+btoa('api:'+key)},
+        body:form,redirect:'error',signal:AbortSignal.timeout(6000),
       })
       if(response.ok){
-        const {messageId}=await response.json()
-        if(typeof messageId==='string' && messageId.trim()) providerId=messageId
+        providerId=(await response.json()).id
         if(providerId){state='sent';accepted++}
       }else if(response.status>=400&&response.status<500&&response.status!==408) state='failed'
     }catch{
-      // A timeout can occur after acceptance. Reconcile against Brevo transactional logs before retrying.
+      // A timeout can occur after acceptance. Reconcile against Mailgun logs before retrying.
     }
     await queue.finish(message.id,state,providerId)
     if(state==='uncertain') break
